@@ -1,10 +1,14 @@
 /*
- * WAV Music Player mapping PS1 XA (file_id 0..4, channel 0..6) to extracted FroggerPS1OST WAVs.
- * Uses OpenAL-soft with direct PCM buffer upload (clean looping, instant seek, zero stutter).
+ * Native PS1 CD-ROM XA-ADPCM Music Decoder + Optional Loose WAV OST Override.
+ * Decodes L_TUNES1..5.STR (4-bit Stereo/Mono 37800/18900 Hz Mode2/2352 Form2 XA)
+ * directly from the user-supplied PlayStation 1 .bin disc image into OpenAL-soft.
+ * If an optional extracted WAV OST directory is configured and present, WAV overrides
+ * take precedence; otherwise all music plays directly from the PS1 disc with zero extra files.
  */
 #include "audio_xa_wav.h"
 #include <AL/al.h>
 #include <AL/alc.h>
+#include <ctype.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,21 +19,73 @@
 #include <windows.h>
 #endif
 
-static char   s_ost_root[512] = "resources/discs/FroggerPS1OST";
-static ALuint s_bgm_source = 0;
-static ALuint s_bgm_buffer = 0;
-static float  s_bgm_vol    = 0.7f;
-static int    s_bgm_mute_override = 0;
-static int    s_cur_file   = -1;
-static int    s_cur_chan   = -1;
+#define XA_NUM_FILES 5
 
-static uint16_t u16le(const uint8_t* p) { return (uint16_t)(p[0] | ((uint16_t)p[1] << 8)); }
-static uint32_t u32le(const uint8_t* p) { return (uint32_t)(p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24)); }
+typedef struct {
+    uint32_t lba;
+    uint32_t sectors;
+    int      found;
+} XaFileLoc;
+
+static char      s_ost_root[512]  = "";
+static char      s_disc_path[512] = "";
+static XaFileLoc s_xa_locs[XA_NUM_FILES];
+static int       s_xa_indexed     = 0;
+
+static ALuint s_bgm_source        = 0;
+static ALuint s_bgm_buffer        = 0;
+static float  s_bgm_vol           = 0.7f;
+static int    s_bgm_mute_override = 0;
+static int    s_cur_file          = -1;
+static int    s_cur_chan          = -1;
+
+static uint16_t u16le(const uint8_t* p) {
+    return (uint16_t)(p[0] | ((uint16_t)p[1] << 8));
+}
+
+static uint32_t u32le(const uint8_t* p) {
+    return (uint32_t)(p[0] | ((uint32_t)p[1] << 8) |
+                      ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24));
+}
+
+static int seek64(FILE* f, uint64_t off) {
+#ifdef _WIN32
+    return _fseeki64(f, (__int64)off, SEEK_SET);
+#else
+    return fseeko(f, (off_t)off, SEEK_SET);
+#endif
+}
+
+static int ieq_prefix(const char* name, size_t nlen, const char* target) {
+    size_t tlen = strlen(target);
+    if (nlen < tlen) return 0;
+    for (size_t i = 0; i < tlen; i++) {
+        if (toupper((unsigned char)name[i]) != toupper((unsigned char)target[i])) return 0;
+    }
+    return (nlen == tlen || name[tlen] == ';') ? 1 : 0;
+}
 
 void FroggerXA_SetRootDir(const char* ost_dir) {
     if (ost_dir && ost_dir[0]) {
         strncpy(s_ost_root, ost_dir, sizeof(s_ost_root) - 1);
         s_ost_root[sizeof(s_ost_root) - 1] = '\0';
+    } else {
+        s_ost_root[0] = '\0';
+    }
+}
+
+void FroggerXA_SetDiscImage(const char* disc_path) {
+    if (disc_path && disc_path[0]) {
+        if (strcmp(s_disc_path, disc_path) != 0) {
+            strncpy(s_disc_path, disc_path, sizeof(s_disc_path) - 1);
+            s_disc_path[sizeof(s_disc_path) - 1] = '\0';
+            memset(s_xa_locs, 0, sizeof(s_xa_locs));
+            s_xa_indexed = 0;
+        }
+    } else {
+        s_disc_path[0] = '\0';
+        memset(s_xa_locs, 0, sizeof(s_xa_locs));
+        s_xa_indexed = 0;
     }
 }
 
@@ -42,8 +98,249 @@ void FroggerXA_Init(void) {
     }
 }
 
-/* Locate LTUNES{file+1}/L_TUNES{file+1}[{chan}]*.wav on Windows */
+/* ============================================================================
+ * Native PS1 ISO9660 + Mode2/2352 Form2 XA-ADPCM Decoder
+ * ============================================================================ */
+static void index_ps1_xa_files(FILE* f) {
+    if (s_xa_indexed) return;
+    s_xa_indexed = 1;
+    memset(s_xa_locs, 0, sizeof(s_xa_locs));
+
+    uint8_t sec[2048];
+    if (seek64(f, (uint64_t)16 * 2352u + 24u) != 0) return;
+    if (fread(sec, 1, 2048, f) != 2048) return;
+    if (memcmp(sec, "\x01""CD001", 6) != 0) return;
+
+    uint32_t root_lba  = u32le(sec + 156 + 2);
+    uint32_t root_size = u32le(sec + 156 + 10);
+    uint32_t root_secs = (root_size + 2047u) / 2048u;
+    if (root_secs > 16u) root_secs = 16u;
+
+    static const char* k_xa_names[XA_NUM_FILES] = {
+        "L_TUNES1.STR",
+        "L_TUNES2.STR",
+        "L_TUNES3.STR",
+        "L_TUNES4.STR",
+        "L_TUNES5.STR"
+    };
+
+    for (uint32_t s = 0; s < root_secs; s++) {
+        if (seek64(f, (uint64_t)(root_lba + s) * 2352u + 24u) != 0) break;
+        if (fread(sec, 1, 2048, f) != 2048) break;
+        size_t pos = 0;
+        while (pos + 33 <= 2048) {
+            uint8_t rlen = sec[pos];
+            if (rlen == 0) break;
+            if (pos + rlen > 2048) break;
+            uint8_t nlen = sec[pos + 32];
+            if (pos + 33 + nlen <= 2048) {
+                const char* name = (const char*)(sec + pos + 33);
+                for (int i = 0; i < XA_NUM_FILES; i++) {
+                    if (!s_xa_locs[i].found && ieq_prefix(name, nlen, k_xa_names[i])) {
+                        s_xa_locs[i].lba     = u32le(sec + pos + 2);
+                        s_xa_locs[i].sectors = (u32le(sec + pos + 10) + 2047u) / 2048u;
+                        s_xa_locs[i].found   = 1;
+                    }
+                }
+            }
+            pos += rlen;
+        }
+    }
+}
+
+static inline int16_t clamp_s16(int v) {
+    if (v >  32767) return  32767;
+    if (v < -32768) return -32768;
+    return (int16_t)v;
+}
+
+static void decode_xa_group_4bit_stereo(const uint8_t grp[128],
+                                        int16_t* dst,
+                                        int* old_l, int* older_l,
+                                        int* old_r, int* older_r) {
+    static const int k_pos[4] = { 0, 60, 115, 98 };
+    static const int k_neg[4] = { 0,  0, -52, -55 };
+
+    const uint8_t* data = grp + 16;
+    for (int p = 0; p < 4; p++) {
+        uint8_t pl = grp[4 + p * 2];
+        uint8_t pr = grp[4 + p * 2 + 1];
+
+        int rl = pl & 0x0F; if (rl > 12) rl = 9;
+        int rr = pr & 0x0F; if (rr > 12) rr = 9;
+        int sl = 12 - rl;
+        int sr = 12 - rr;
+        int fl = (pl >> 4) & 0x03;
+        int fr = (pr >> 4) & 0x03;
+
+        int ol = *old_l, ool = *older_l;
+        int or_ = *old_r, oor = *older_r;
+
+        for (int s = 0; s < 28; s++) {
+            uint8_t b = data[s * 4 + p];
+            int nl = (int)((int8_t)((b & 0x0Fu) << 4)) >> 4;
+            int nr = (int)((int8_t)(b & 0xF0u)) >> 4;
+
+            int vl = (nl << sl) + ((ol * k_pos[fl] + ool * k_neg[fl] + 32) >> 6);
+            int vr = (nr << sr) + ((or_ * k_pos[fr] + oor * k_neg[fr] + 32) >> 6);
+            vl = clamp_s16(vl);
+            vr = clamp_s16(vr);
+
+            ool = ol;  ol  = vl;
+            oor = or_; or_ = vr;
+
+            *dst++ = (int16_t)vl;
+            *dst++ = (int16_t)vr;
+        }
+
+        *old_l = ol;  *older_l = ool;
+        *old_r = or_; *older_r = oor;
+    }
+}
+
+static void decode_xa_group_4bit_mono(const uint8_t grp[128],
+                                      int16_t* dst,
+                                      int* old_m, int* older_m) {
+    static const int k_pos[4] = { 0, 60, 115, 98 };
+    static const int k_neg[4] = { 0,  0, -52, -55 };
+
+    const uint8_t* data = grp + 16;
+    int om = *old_m, oom = *older_m;
+    for (int su = 0; su < 8; su++) {
+        uint8_t pm = grp[4 + su];
+        int rm = pm & 0x0F; if (rm > 12) rm = 9;
+        int sm = 12 - rm;
+        int fm = (pm >> 4) & 0x03;
+        int byte_ofs = su >> 1;
+        int hi_nib   = su & 1;
+
+        for (int s = 0; s < 28; s++) {
+            uint8_t b = data[s * 4 + byte_ofs];
+            int nm = hi_nib ? ((int)((int8_t)(b & 0xF0u)) >> 4)
+                            : ((int)((int8_t)((b & 0x0Fu) << 4)) >> 4);
+            int vm = (nm << sm) + ((om * k_pos[fm] + oom * k_neg[fm] + 32) >> 6);
+            vm = clamp_s16(vm);
+            oom = om; om = vm;
+            *dst++ = (int16_t)vm;
+        }
+    }
+    *old_m = om; *older_m = oom;
+}
+
+static ALuint load_xa_from_disc_to_al(int file_id, int channel) {
+    if (file_id < 0 || file_id >= XA_NUM_FILES || channel < 0 || channel > 31) return 0;
+    if (!s_disc_path[0]) return 0;
+
+    FILE* f = fopen(s_disc_path, "rb");
+    if (!f) return 0;
+
+    index_ps1_xa_files(f);
+    if (!s_xa_locs[file_id].found || s_xa_locs[file_id].sectors == 0) {
+        fclose(f);
+        return 0;
+    }
+
+    uint32_t lba   = s_xa_locs[file_id].lba;
+    uint32_t nsecs = s_xa_locs[file_id].sectors;
+
+    /* Probe fast 8-way interleave stride (Frogger L_TUNES1..5 use ch 0..6 + 1 null sector). */
+    uint32_t stride = 1u;
+    uint32_t start  = 0u;
+    uint8_t  sec[2352];
+    if ((uint32_t)channel < nsecs &&
+        seek64(f, (uint64_t)(lba + (uint32_t)channel) * 2352u) == 0 &&
+        fread(sec, 1, 2352, f) == 2352 &&
+        (sec[18] & 0x24u) == 0x24u &&
+        (int)sec[17] == channel) {
+        start  = (uint32_t)channel;
+        stride = 8u;
+    }
+
+    uint32_t max_aud_secs = (stride == 8u) ? ((nsecs - start + 7u) / 8u) : ((nsecs + 7u) / 8u + 64u);
+    if (max_aud_secs > 8192u) max_aud_secs = 8192u;
+
+    /* Each Form2 audio sector holds 18 groups * 4*28 = 2016 stereo frames (4032 int16 samples). */
+    size_t cap_samples = (size_t)max_aud_secs * 18u * 8u * 28u;
+    int16_t* pcm = (int16_t*)malloc(cap_samples * sizeof(int16_t));
+    if (!pcm) {
+        fclose(f);
+        return 0;
+    }
+
+    size_t written_samples = 0;
+    int sample_rate = 37800;
+    int is_stereo   = 1;
+    int got_header  = 0;
+    int old_l = 0, older_l = 0, old_r = 0, older_r = 0;
+
+    for (uint32_t s = start; s < nsecs; s += stride) {
+        if (seek64(f, (uint64_t)(lba + s) * 2352u) != 0) break;
+        if (fread(sec, 1, 2352, f) != 2352) break;
+
+        uint8_t ch = sec[17];
+        uint8_t sm = sec[18];
+        uint8_t ci = sec[19];
+
+        if ((sm & 0x24u) != 0x24u || (int)ch != channel) {
+            if (stride == 8u) {
+                /* Fallback if interleave shifts mid-file */
+                continue;
+            }
+            continue;
+        }
+
+        if (!got_header) {
+            is_stereo   = (ci & 0x01u) ? 1 : 0;
+            sample_rate = (ci & 0x04u) ? 18900 : 37800;
+            got_header  = 1;
+        }
+
+        /* 4-bit ADPCM (all Frogger retail XA tracks use 4-bit) */
+        if ((ci & 0x10u) == 0u) {
+            size_t need = 18u * 8u * 28u;
+            if (written_samples + need > cap_samples) {
+                size_t new_cap = cap_samples + need * 128u;
+                int16_t* np = (int16_t*)realloc(pcm, new_cap * sizeof(int16_t));
+                if (!np) break;
+                pcm = np;
+                cap_samples = new_cap;
+            }
+            for (int g = 0; g < 18; g++) {
+                const uint8_t* grp = sec + 24 + g * 128;
+                if (is_stereo) {
+                    decode_xa_group_4bit_stereo(grp, pcm + written_samples,
+                                                &old_l, &older_l, &old_r, &older_r);
+                    written_samples += 4u * 28u * 2u;
+                } else {
+                    decode_xa_group_4bit_mono(grp, pcm + written_samples,
+                                              &old_l, &older_l);
+                    written_samples += 8u * 28u;
+                }
+            }
+        }
+
+        if (sm & 0x80u) break; /* EOF */
+    }
+    fclose(f);
+
+    ALuint albuf = 0;
+    if (written_samples > 0 && got_header) {
+        alGenBuffers(1, &albuf);
+        alBufferData(albuf,
+                     is_stereo ? AL_FORMAT_STEREO16 : AL_FORMAT_MONO16,
+                     pcm,
+                     (ALsizei)(written_samples * sizeof(int16_t)),
+                     (ALsizei)sample_rate);
+    }
+    free(pcm);
+    return albuf;
+}
+
+/* ============================================================================
+ * Optional Loose WAV OST Override (ost_dir)
+ * ============================================================================ */
 static int find_track_wav(int file_id, int channel, char* out_path, size_t out_sz) {
+    if (!s_ost_root[0]) return 0;
 #ifdef _WIN32
     char pattern[640];
     snprintf(pattern, sizeof(pattern), "%s\\LTUNES%d\\L_TUNES%d[%d]*.wav",
@@ -124,13 +421,17 @@ void FroggerXA_Play(int file_id, int channel, int loop) {
     FroggerXA_Stop();
 
     char path[640];
-    if (!find_track_wav(file_id, channel, path, sizeof(path))) {
-        fprintf(stderr, "[FroggerXA] Track WAV not found for file=%d ch=%d\n", file_id, channel);
+    if (find_track_wav(file_id, channel, path, sizeof(path))) {
+        s_bgm_buffer = load_wav_to_al(path);
+    }
+    if (!s_bgm_buffer) {
+        s_bgm_buffer = load_xa_from_disc_to_al(file_id, channel);
+    }
+    if (!s_bgm_buffer) {
+        fprintf(stderr, "[FroggerXA] Unable to decode XA track file=%d ch=%d from disc or ost_dir\n",
+                file_id, channel);
         return;
     }
-
-    s_bgm_buffer = load_wav_to_al(path);
-    if (!s_bgm_buffer) return;
 
     alSourcei(s_bgm_source, AL_BUFFER, (ALint)s_bgm_buffer);
     alSourcei(s_bgm_source, AL_LOOPING, loop ? AL_TRUE : AL_FALSE);

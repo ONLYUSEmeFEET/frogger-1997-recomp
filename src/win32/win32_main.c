@@ -1650,6 +1650,7 @@ int main(int argc, char** argv) {
     setup_default_controls();
     FroggerInput_Init();
     FroggerNet_Init();
+    FroggerXA_SetDiscImage(g_frogger_cfg.disc_image);
     FroggerXA_SetRootDir(g_frogger_cfg.ost_dir);
     if (s_cli_mute_bgm) {
         FroggerXA_SetMuteOverride(1);

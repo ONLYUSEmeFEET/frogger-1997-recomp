@@ -6,6 +6,7 @@ extern "C" {
 #endif
 
 void FroggerXA_SetRootDir(const char* ost_dir);
+void FroggerXA_SetDiscImage(const char* disc_path);
 void FroggerXA_Init(void);
 void FroggerXA_Play(int file_id, int channel, int loop);
 void FroggerXA_Pause(void);
