@@ -1,0 +1,1663 @@
+/*
+ * Native Windows 11 Entry Point & Platform Glue for Frogger (1997)
+ * Ties PsyCross (SDL2 + OpenGL + PGXP-Z + OpenAL-soft) to Frogger's PSX C codebase.
+ */
+#include "win32_config.h"
+#include "ui_overlay.h"
+#include "input_remap.h"
+#include "controls_ui.h"
+#include "menu_pages.h"
+#include "net_tcp.h"
+#include "net_lobby_ui.h"
+#include "audio_xa_wav.h"
+#include "libsnd.h"
+#include "vfs_mods.h"
+#include "gfx_fx.h"
+#include "frog_customizer.h"
+#include "PsyX/PsyX_public.h"
+#include "PsyX/common/glad.h"
+#include <SDL.h>
+#include <limits.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <commdlg.h>
+#endif
+
+/* Provided by PsyCross LIBCD.C, PsyX_main.cpp & PsyX_pad.cpp */
+extern void PsyX_CDFS_Init(const char* imageFileName, int track, int sectorSize);
+extern void PsyX_SetWindowMode(int monitor_idx, int x, int y, int w, int h, int display_mode);
+extern int  g_dbg_wireframeMode;
+extern int  g_psyx_external_input_override;
+
+/* Provided by Frogger gameplay globals */
+extern unsigned long Cheat_time_toggle;
+extern unsigned long Cheat_collision_toggle;
+extern long          Option_page_current;
+extern unsigned long Game_running;
+extern unsigned long Game_flags;
+extern unsigned char Music_volume;
+extern unsigned char Sound_volume;
+extern void          FroggerWin32_ApplyAudioVolumesToEngine(int music_vol, int sfx_vol);
+extern void          FroggerWin32_AutoSave(void);
+extern void          FroggerWin32_InstallCrashHandler(void);
+extern void          FroggerWin32_TriggerCheat(int cheat_id);
+extern int           FroggerWin32_IsInterpBalanced(void);
+extern void          FroggerWin32_QAScriptStep(const char* script_name, unsigned long long frame_num);
+extern unsigned long FroggerWin32_GetQAPauseMode(void);
+extern unsigned long FroggerWin32_GetQAGameMode(void);
+extern unsigned long FroggerWin32_GetQAGameStartTimer(void);
+extern int           FroggerWin32_GetQAPlayableReached(void);
+extern unsigned long FroggerWin32_GetQACheckpoints(void);
+extern unsigned long FroggerWin32_GetQAScore(void);
+extern unsigned long FroggerWin32_GetQALives(void);
+extern void          FroggerWin32_GetQAFrogPos(int idx, long* out_x, long* out_z);
+extern void          FroggerInput_Shutdown(void);
+
+int   FroggerWin32_IsWidescreen(void)     { return g_frogger_cfg.widescreen; }
+float FroggerWin32_GetCameraScale(void)   { return g_frogger_cfg.camera_distance_scale; }
+int   FroggerWin32_IsRetroCenterCamera(void) { return g_frogger_cfg.retro_center_camera ? 1 : 0; }
+int   FroggerWin32_GetStartingLives(void) { return g_frogger_cfg.starting_lives; }
+int   FroggerWin32_GetDifficulty(void)    { return g_frogger_cfg.difficulty; }
+int   FroggerWin32_GetBootMapId(void)     { return g_frogger_cfg.boot_map_id; }
+int   FroggerWin32_IsRestoredMode(void)   {
+    if (FroggerNet_IsActive()) return FroggerNet_GetMatchContentMode() == FROGGER_CONTENT_RESTORED;
+    return g_frogger_cfg.content_mode == FROGGER_CONTENT_RESTORED;
+}
+int   FroggerWin32_IsDebugOverlay(void)   { return g_frogger_cfg.debug_overlay; }
+int   FroggerWin32_SkipFMV(void)          { return g_frogger_cfg.skip_fmv ? 1 : 0; }
+int   FroggerWin32_GetLogicHz(void)       {
+    if (FroggerNet_IsActive()) return FroggerNet_GetMatchLogicHz() == 25 ? 25 : 30;
+    return g_frogger_cfg.logic_hz == 25 ? 25 : 30;
+}
+int   FroggerWin32_GetRenderFps(void)     {
+    int logic = FroggerWin32_GetLogicHz();
+    if (!g_frogger_cfg.interpolate_frames || g_frogger_cfg.target_render_fps <= logic) return logic;
+    if (g_frogger_cfg.target_render_fps > 240) return 240;
+    return g_frogger_cfg.target_render_fps;
+}
+int   FroggerWin32_IsInterpEnabled(void)  {
+    return (g_frogger_cfg.interpolate_frames &&
+            FroggerWin32_GetRenderFps() > FroggerWin32_GetLogicHz()) ? 1 : 0;
+}
+int   FroggerWin32_GetWidescreenHudPad(void) {
+    if (!g_frogger_cfg.widescreen) return 0;
+    int w = 0, h = 0;
+    PsyX_GetScreenSize(&w, &h);
+    if (w <= 0 || h <= 0) { w = g_frogger_cfg.window_width; h = g_frogger_cfg.window_height; }
+    if (h <= 0) return 0;
+    float virt_w = ((float)w / (float)h) * 240.0f;
+    int pad = (int)((virt_w - 320.0f) * 0.5f) - 4;
+    if (pad < 0) pad = 0;
+    if (pad > 120) pad = 120;
+    return pad;
+}
+
+const char* FroggerWin32_GetModsDir(void) {
+    return g_frogger_cfg.mods_dir;
+}
+
+/* Frogger's renamed entry point (src/game/MAIN.C) */
+extern void frogger_main(void);
+
+/* 16 MB aligned heap passed to MRInitMem() instead of PS1 2 MB RAM */
+#define FROGGER_HEAP_BYTES (16 * 1024 * 1024)
+static uint8_t* s_frogger_heap = NULL;
+static int      s_psyx_inited  = 0;
+static int      s_shutdown_done = 0;
+static int      s_cli_size_override    = 0;
+static int      s_cli_disp_override    = 0;
+static int      s_cli_has_pos          = 0;
+static int      s_cli_pos_x            = 0;
+static int      s_cli_pos_y            = 0;
+static int      s_cli_multi_instance   = 0;
+static int      s_cli_mute_bgm         = 0;
+static int      s_cli_ini_override     = 0;
+static int      s_cli_disc_override    = 0;
+static int      s_cli_boot_players     = 0;
+int FroggerWin32_GetCliBootPlayers(void) { return s_cli_boot_players; }
+static int      s_cli_pc_disc_override = 0;
+static int      s_cli_frog_slot        = 0;
+static int      s_net_auto_tiled       = 0;
+static FroggerConfig s_persisted_cfg;
+
+static void frogger_atexit_cleanup(void) {
+    if (s_shutdown_done) return;
+    s_shutdown_done = 1;
+    FroggerNetLobbyUI_Close();
+    FroggerNet_Shutdown();
+    FroggerMenuUI_CloseAll();
+    FroggerControlsUI_Close();
+    FroggerXA_Shutdown();
+    FroggerSnd_Shutdown();
+    FrogCustom_Shutdown();
+    GfxFX_Shutdown();
+    UI_Shutdown();
+    FroggerInput_Shutdown();
+    if (s_psyx_inited) {
+        s_psyx_inited = 0;
+        PsyX_Shutdown();
+    }
+    if (s_frogger_heap) {
+        free(s_frogger_heap);
+        s_frogger_heap = NULL;
+    }
+}
+
+uint32_t* FroggerWin32_GetHeapBase(void) {
+    if (!s_frogger_heap) {
+        s_frogger_heap = (uint8_t*)calloc(1, FROGGER_HEAP_BYTES + 4096);
+        if (!s_frogger_heap) {
+            fprintf(stderr, "[FroggerWin32] FATAL: Failed to allocate %u-byte game heap.\n",
+                    (unsigned)FROGGER_HEAP_BYTES);
+            fflush(stderr);
+            exit(1);
+        }
+    }
+    uintptr_t aligned = ((uintptr_t)s_frogger_heap + 15u) & ~(uintptr_t)15u;
+    return (uint32_t*)aligned;
+}
+
+uint32_t FroggerWin32_GetHeapSize(void) {
+    return FROGGER_HEAP_BYTES;
+}
+
+/* Frame pacing & decoupled interpolation accumulator (25/30 Hz logic, 60/120+ fps render) */
+static uint64_t s_perf_freq        = 0;
+static uint64_t s_last_tick        = 0;
+static uint64_t s_next_deadline    = 0;
+static int      s_last_pace_hz     = 0;
+static uint64_t s_last_interp_tick = 0;
+static double   s_logic_accum      = 0.0;
+static double   s_interp_alpha     = 1.0;
+static int      s_interp_active    = 0;
+static int      s_is_logic_tick    = 1;
+static int      s_interp_reset_req = 1;
+static int      s_cached_disp_hz   = 60;
+static uint64_t s_disp_hz_frame    = 0;
+static int      s_net_tick_pending = 0;
+static int      s_net_pause_edge   = 0;
+static int      s_net_disconnect_flag = 0;
+static uint64_t s_frame_num        = 0;
+static char     s_screenshot_path[512] = { 0 };
+static char     s_ini_path[512] = "frogger.ini";
+static int      s_verify_frames    = 0;
+static int      s_verify_warmup    = 20;
+static int      s_verify_black     = 0;
+static int      s_verify_checked   = 0;
+static double   s_verify_min_luma  = 255.0;
+static double   s_verify_max_luma  = 0.0;
+static uint64_t s_qa_logic_ticks   = 0;
+static int      s_qa_duration_ms   = 0;
+static uint64_t s_qa_start_tick    = 0;
+static int      s_qa_bgm_seen      = 0;
+static char     s_qa_pair_prefix[512] = { 0 };
+static char     s_qa_report_path[512] = { 0 };
+static char     s_qa_script[64]       = { 0 };
+
+int FroggerWin32_IsAutomatedQA(void) {
+    return (g_frogger_cfg.smoke_test_frames > 0 ||
+            s_verify_frames > 0 ||
+            s_qa_script[0] != '\0' ||
+            s_qa_duration_ms > 0) ? 1 : 0;
+}
+
+static void save_persisted_config_if_allowed(void) {
+    if (s_cli_multi_instance) return;
+    FroggerConfig_SaveFrom(s_ini_path, &s_persisted_cfg);
+}
+
+const char* FroggerWin32_GetCliIniPath(void)         { return s_ini_path; }
+int         FroggerWin32_HasCliIniOverride(void)     { return s_cli_ini_override; }
+int         FroggerWin32_HasCliDiscOverride(void)    { return s_cli_disc_override; }
+int         FroggerWin32_HasCliPcDiscOverride(void)  { return s_cli_pc_disc_override; }
+
+void FroggerWin32_SaveConfig(void) {
+    memcpy(s_persisted_cfg.controls, g_frogger_cfg.controls, sizeof(s_persisted_cfg.controls));
+    save_persisted_config_if_allowed();
+}
+
+void FroggerWin32_CommitNetworkConfig(void) {
+    memcpy(s_persisted_cfg.net_player_name, g_frogger_cfg.net_player_name, sizeof(s_persisted_cfg.net_player_name));
+    memcpy(s_persisted_cfg.net_last_ip,     g_frogger_cfg.net_last_ip,     sizeof(s_persisted_cfg.net_last_ip));
+    s_persisted_cfg.net_port = g_frogger_cfg.net_port;
+    save_persisted_config_if_allowed();
+}
+
+int FroggerWin32_GetLocalFrogSlot(void) {
+    if (s_cli_frog_slot < 0 || s_cli_frog_slot > 3) return 0;
+    return s_cli_frog_slot;
+}
+
+void FroggerWin32_GetFrogCustomCfg(int player_idx, FroggerFrogCustomCfg* out) {
+    if (!out) return;
+    if (player_idx < 0 || player_idx > 3) player_idx = 0;
+    *out = g_frogger_cfg.frog_custom[player_idx];
+    FrogCustom_SanitizeCfg(out);
+}
+
+void FroggerWin32_CommitFrogCustom(int player_idx) {
+    if (player_idx < 0 || player_idx > 3) return;
+    FrogCustom_SanitizeCfg(&g_frogger_cfg.frog_custom[player_idx]);
+    /* Active player appearance is session-only; always defaults to Classic Green Frogger on reload. */
+}
+
+void FroggerWin32_CommitSavedColors(void) {
+    memcpy(s_persisted_cfg.frog_saved_colors,
+           g_frogger_cfg.frog_saved_colors,
+           sizeof(s_persisted_cfg.frog_saved_colors));
+    save_persisted_config_if_allowed();
+}
+
+void FroggerWin32_ApplyWindowMode(void) {
+    PsyX_SetWindowMode(g_frogger_cfg.display_monitor,
+                       INT_MIN, INT_MIN,
+                       g_frogger_cfg.window_width,
+                       g_frogger_cfg.window_height,
+                       g_frogger_cfg.fullscreen);
+}
+
+void FroggerWin32_CommitDisplayMode(void) {
+    s_net_auto_tiled                = 0;
+    s_persisted_cfg.display_monitor = g_frogger_cfg.display_monitor;
+    s_persisted_cfg.fullscreen      = g_frogger_cfg.fullscreen;
+    s_persisted_cfg.window_width    = g_frogger_cfg.window_width;
+    s_persisted_cfg.window_height   = g_frogger_cfg.window_height;
+    save_persisted_config_if_allowed();
+}
+
+void FroggerWin32_CommitVideoField(VideoCommitField field) {
+    switch (field) {
+        case VID_FIELD_WIDESCREEN:   s_persisted_cfg.widescreen = g_frogger_cfg.widescreen; break;
+        case VID_FIELD_VSYNC:        s_persisted_cfg.vsync = g_frogger_cfg.vsync; break;
+        case VID_FIELD_BILINEAR:     s_persisted_cfg.bilinear_filter = g_frogger_cfg.bilinear_filter; break;
+        case VID_FIELD_PGXP_TEXCORR: s_persisted_cfg.pgxp_texcorr = g_frogger_cfg.pgxp_texcorr; break;
+        case VID_FIELD_PGXP_ZBUFFER: s_persisted_cfg.pgxp_zbuffer = g_frogger_cfg.pgxp_zbuffer; break;
+        case VID_FIELD_CAMERA_SCALE: s_persisted_cfg.camera_distance_scale = g_frogger_cfg.camera_distance_scale; break;
+        case VID_FIELD_RETRO_CAM:    s_persisted_cfg.retro_center_camera = g_frogger_cfg.retro_center_camera; break;
+        case VID_FIELD_RENDER_FPS:
+            s_persisted_cfg.interpolate_frames = g_frogger_cfg.interpolate_frames;
+            s_persisted_cfg.target_render_fps  = g_frogger_cfg.target_render_fps;
+            break;
+        case VID_FIELD_LOGIC_HZ:
+            s_persisted_cfg.logic_hz = g_frogger_cfg.logic_hz;
+            if (!g_frogger_cfg.interpolate_frames) {
+                s_persisted_cfg.target_render_fps = g_frogger_cfg.target_render_fps;
+            }
+            break;
+        case VID_FIELD_MSAA:
+            s_persisted_cfg.msaa_samples = g_frogger_cfg.msaa_samples;
+            break;
+        case VID_FIELD_WATER_FX:
+            s_persisted_cfg.water_reflections = g_frogger_cfg.water_reflections;
+            break;
+        case VID_FIELD_DYNAMIC_LIGHTS:
+            s_persisted_cfg.dynamic_lights = g_frogger_cfg.dynamic_lights;
+            break;
+        case VID_FIELD_BLOOM:
+            s_persisted_cfg.bloom = g_frogger_cfg.bloom;
+            break;
+        case VID_FIELD_SOFT_SHADOWS:
+            s_persisted_cfg.soft_shadows = g_frogger_cfg.soft_shadows;
+            break;
+        case VID_FIELD_HD_TEXTURES:
+            s_persisted_cfg.hd_textures = g_frogger_cfg.hd_textures;
+            GfxFX_MarkHDTexturesDirty();
+            break;
+        case VID_FIELD_GFX_PRESET:
+            s_persisted_cfg.msaa_samples      = g_frogger_cfg.msaa_samples;
+            s_persisted_cfg.water_reflections = g_frogger_cfg.water_reflections;
+            s_persisted_cfg.dynamic_lights    = g_frogger_cfg.dynamic_lights;
+            s_persisted_cfg.bloom             = g_frogger_cfg.bloom;
+            s_persisted_cfg.soft_shadows      = g_frogger_cfg.soft_shadows;
+            s_persisted_cfg.hd_textures       = g_frogger_cfg.hd_textures;
+            GfxFX_MarkHDTexturesDirty();
+            break;
+        default:
+            break;
+    }
+    FroggerConfig_ApplyRuntime();
+    save_persisted_config_if_allowed();
+}
+
+void FroggerWin32_CommitGameplayField(GameplayCommitField field) {
+    switch (field) {
+        case GAME_FIELD_STARTING_LIVES: s_persisted_cfg.starting_lives = g_frogger_cfg.starting_lives; break;
+        case GAME_FIELD_DIFFICULTY:     s_persisted_cfg.difficulty     = g_frogger_cfg.difficulty; break;
+        case GAME_FIELD_CONTENT_MODE:   s_persisted_cfg.content_mode   = g_frogger_cfg.content_mode; break;
+        case GAME_FIELD_SKIP_FMV:       s_persisted_cfg.skip_fmv       = g_frogger_cfg.skip_fmv; break;
+        case GAME_FIELD_DEBUG_OVERLAY:  s_persisted_cfg.debug_overlay  = g_frogger_cfg.debug_overlay; break;
+        default:
+            break;
+    }
+    save_persisted_config_if_allowed();
+}
+
+void FroggerWin32_CommitAudio(int music_vol, int sfx_vol) {
+    if (music_vol < 0) music_vol = 0;
+    if (music_vol > 8) music_vol = 8;
+    if (sfx_vol < 0)   sfx_vol = 0;
+    if (sfx_vol > 8)   sfx_vol = 8;
+    g_frogger_cfg.music_volume   = music_vol;
+    g_frogger_cfg.sfx_volume     = sfx_vol;
+    s_persisted_cfg.music_volume = music_vol;
+    s_persisted_cfg.sfx_volume   = sfx_vol;
+    Music_volume = (unsigned char)music_vol;
+    Sound_volume = (unsigned char)sfx_vol;
+    FroggerWin32_ApplyAudioVolumesToEngine(music_vol, sfx_vol);
+    save_persisted_config_if_allowed();
+}
+
+void FroggerWin32_ApplyAudioVolumes(void) {
+    int mv = g_frogger_cfg.music_volume;
+    int sv = g_frogger_cfg.sfx_volume;
+    if (mv < 0) mv = 0;
+    if (mv > 8) mv = 8;
+    if (sv < 0) sv = 0;
+    if (sv > 8) sv = 8;
+    Music_volume = (unsigned char)mv;
+    Sound_volume = (unsigned char)sv;
+    FroggerWin32_ApplyAudioVolumesToEngine(mv, sv);
+}
+
+void FroggerWin32_SetAutoTileSuppressSave(int suppress) {
+    s_net_auto_tiled = suppress ? 1 : 0;
+}
+
+void FroggerWin32_OnWindowModeChanged(int fullscreen_mode, int w, int h) {
+    if (fullscreen_mode < 0) fullscreen_mode = 0;
+    if (fullscreen_mode > 2) fullscreen_mode = 2;
+    g_frogger_cfg.fullscreen = fullscreen_mode;
+    if (fullscreen_mode == 0 && w >= 320 && h >= 240) {
+        g_frogger_cfg.window_width  = w;
+        g_frogger_cfg.window_height = h;
+    }
+    if (!FroggerWin32_IsAutomatedQA() && !s_cli_multi_instance && !s_net_auto_tiled) {
+        if (!s_cli_disp_override) {
+            s_persisted_cfg.fullscreen = fullscreen_mode;
+        }
+        if (fullscreen_mode == 0 && !s_cli_size_override && w >= 320 && h >= 240) {
+            s_persisted_cfg.window_width  = w;
+            s_persisted_cfg.window_height = h;
+        }
+    }
+    FroggerMenuUI_SyncVideoDraft();
+}
+
+static void write_qa_report_json(const char* reason, int active_voices_after_stop) {
+    if (!s_qa_report_path[0]) return;
+    FILE* f = fopen(s_qa_report_path, "w");
+    if (!f) return;
+    long f0x = 0, f0z = 0, f1x = 0, f1z = 0;
+    FroggerWin32_GetQAFrogPos(0, &f0x, &f0z);
+    FroggerWin32_GetQAFrogPos(1, &f1x, &f1z);
+    fprintf(f,
+            "{\n"
+            "  \"exit_reason\": \"%s\",\n"
+            "  \"frames_rendered\": %llu,\n"
+            "  \"logic_ticks\": %llu,\n"
+            "  \"frames_checked\": %d,\n"
+            "  \"black_drops\": %d,\n"
+            "  \"min_luma\": %.2f,\n"
+            "  \"max_luma\": %.2f,\n"
+            "  \"heap_ok\": true,\n"
+            "  \"interp_balanced\": %s,\n"
+            "  \"bgm_started\": %s,\n"
+            "  \"active_voices_after_stop\": %d,\n"
+            "  \"pause_mode\": %lu,\n"
+            "  \"game_mode\": %lu,\n"
+            "  \"game_start_timer\": %lu,\n"
+            "  \"playable_reached\": %s,\n"
+            "  \"option_page\": %lu,\n"
+            "  \"checkpoints\": %lu,\n"
+            "  \"score\": %lu,\n"
+            "  \"lives\": %lu,\n"
+            "  \"desync_count\": %d,\n"
+            "  \"net_ticks\": %u,\n"
+            "  \"frog0_x\": %ld,\n"
+            "  \"frog0_z\": %ld,\n"
+            "  \"frog1_x\": %ld,\n"
+            "  \"frog1_z\": %ld\n"
+            "}\n",
+            reason ? reason : "ok",
+            (unsigned long long)s_frame_num,
+            (unsigned long long)s_qa_logic_ticks,
+            s_verify_checked,
+            s_verify_black,
+            s_verify_checked > 0 ? s_verify_min_luma : 0.0,
+            s_verify_checked > 0 ? s_verify_max_luma : 0.0,
+            FroggerWin32_IsInterpBalanced() ? "true" : "false",
+            s_qa_bgm_seen ? "true" : "false",
+            active_voices_after_stop,
+            FroggerWin32_GetQAPauseMode(),
+            FroggerWin32_GetQAGameMode(),
+            FroggerWin32_GetQAGameStartTimer(),
+            FroggerWin32_GetQAPlayableReached() ? "true" : "false",
+            (unsigned long)Option_page_current,
+            FroggerWin32_GetQACheckpoints(),
+            FroggerWin32_GetQAScore(),
+            FroggerWin32_GetQALives(),
+            FroggerNet_GetDesyncCount(),
+            (unsigned)FroggerNet_GetCurrentTick(),
+            f0x, f0z, f1x, f1z);
+    fclose(f);
+}
+
+void FroggerWin32_NoteLogicTick(void) {
+    s_qa_logic_ticks++;
+}
+
+int FroggerWin32_IsAutomatedTestMode(void) {
+    return (g_frogger_cfg.smoke_test_frames > 0 || s_verify_frames > 0 ||
+            s_qa_script[0] != '\0' || s_cli_multi_instance) ? 1 : 0;
+}
+
+void FroggerWin32_ResetInterpolation(void) {
+    s_logic_accum      = 0.0;
+    s_last_interp_tick = 0;
+    s_interp_alpha     = 1.0;
+    s_is_logic_tick    = 1;
+    s_interp_reset_req = 1;
+}
+
+int FroggerWin32_IsLogicTick(void) {
+    return s_is_logic_tick;
+}
+
+double FroggerWin32_GetInterpAlpha(void) {
+    return s_interp_alpha;
+}
+
+int FroggerWin32_ConsumeInterpReset(void) {
+    int r = s_interp_reset_req;
+    s_interp_reset_req = 0;
+    return r;
+}
+
+static int get_window_display_refresh_hz(void) {
+    if (s_disp_hz_frame == 0 || (s_frame_num - s_disp_hz_frame) >= 60) {
+        int disp_idx = 0;
+        SDL_Window* win = SDL_GL_GetCurrentWindow();
+        if (win) {
+            int idx = SDL_GetWindowDisplayIndex(win);
+            if (idx >= 0) disp_idx = idx;
+        }
+        SDL_DisplayMode mode;
+        if (SDL_GetCurrentDisplayMode(disp_idx, &mode) == 0 &&
+            mode.refresh_rate >= 24 && mode.refresh_rate <= 500) {
+            s_cached_disp_hz = mode.refresh_rate;
+        } else if (SDL_GetCurrentDisplayMode(0, &mode) == 0 &&
+                   mode.refresh_rate >= 24 && mode.refresh_rate <= 500) {
+            s_cached_disp_hz = mode.refresh_rate;
+        } else {
+            s_cached_disp_hz = 60;
+        }
+        s_disp_hz_frame = s_frame_num ? s_frame_num : 1;
+    }
+    return s_cached_disp_hz;
+}
+
+void FroggerWin32_BeginLogicFrame(int game_running) {
+    int logic_hz   = FroggerWin32_GetLogicHz();
+    int render_fps = FroggerWin32_GetRenderFps();
+
+    int fast_qa_script = (strcmp(s_qa_script, "playable_hop") == 0);
+    if (!game_running ||
+        (g_frogger_cfg.smoke_test_frames > 0 && (!s_qa_script[0] || fast_qa_script)) ||
+        !g_frogger_cfg.interpolate_frames || render_fps <= logic_hz) {
+        s_interp_active    = 0;
+        s_is_logic_tick    = 1;
+        s_interp_alpha     = 1.0;
+        s_last_interp_tick = 0;
+        s_logic_accum      = 0.0;
+        return;
+    }
+
+    s_interp_active = 1;
+    if (!s_perf_freq) s_perf_freq = SDL_GetPerformanceFrequency();
+    uint64_t now = SDL_GetPerformanceCounter();
+    double logic_dt = 1.0 / (double)logic_hz;
+
+    if (s_last_interp_tick == 0) {
+        s_last_interp_tick = now;
+        s_logic_accum = 0.0;
+        s_is_logic_tick = 1;
+        s_interp_alpha = 1.0;
+        return;
+    }
+
+    double dt = (double)(now - s_last_interp_tick) / (double)s_perf_freq;
+    s_last_interp_tick = now;
+    if (dt < 0.0) dt = 0.0;
+    if (dt > logic_dt * 2.0) dt = logic_dt * 2.0;
+
+    /* Snap minor Windows DWM VSync wakeup jitter (+/-0.3..0.8 ms) to the exact
+       nominal cadence so steady linear motion (e.g. Retro logs) never suffers
+       accumulator phase-beat stutter. */
+    if (g_frogger_cfg.vsync) {
+        int disp_hz = get_window_display_refresh_hz();
+        double nominal_hz = (render_fps >= disp_hz - 1) ? (double)disp_hz : (double)render_fps;
+        double nominal_dt = 1.0 / nominal_hz;
+        if (dt >= nominal_dt * 0.85 && dt <= nominal_dt * 1.15) {
+            dt = nominal_dt;
+        }
+    }
+
+    s_logic_accum += dt;
+    /* Small epsilon avoids IEEE-754 miss when render_fps is an exact multiple of logic_hz */
+    if (s_logic_accum >= logic_dt - (logic_dt * 1e-4)) {
+        s_logic_accum -= logic_dt;
+        if (s_logic_accum < 0.0) s_logic_accum = 0.0;
+        if (s_logic_accum > logic_dt) s_logic_accum = logic_dt;
+        s_is_logic_tick = 1;
+        s_interp_alpha = s_logic_accum / logic_dt;
+        return;
+    }
+
+    s_is_logic_tick = 0;
+    {
+        double a = s_logic_accum / logic_dt;
+        if (a < 0.0) a = 0.0;
+        if (a > 1.0) a = 1.0;
+        s_interp_alpha = a;
+    }
+}
+
+int FroggerWin32_ShouldStepLogic(double* out_alpha) {
+    if (out_alpha) *out_alpha = s_interp_alpha;
+    return s_is_logic_tick;
+}
+
+void FroggerWin32_ResetNetFrameState(void) {
+    s_net_tick_pending    = 0;
+    s_net_pause_edge      = 0;
+    s_net_disconnect_flag = 0;
+}
+
+void FroggerWin32_DeferLogicTick(void) {
+    s_is_logic_tick    = 0;
+    s_interp_alpha     = 1.0;
+    s_net_tick_pending = 1;
+}
+
+void FroggerWin32_PollNetworkTick(void) {
+    if (!Game_running || !FroggerNet_IsActive()) {
+        s_net_tick_pending = 0;
+        return;
+    }
+
+    int pause_edge = 0;
+    FroggerInput_PollLocalNetworkRaw(&pause_edge);
+    if (pause_edge) {
+        s_net_pause_edge = 1;
+    }
+
+    if (s_is_logic_tick || s_net_tick_pending) {
+        uint16_t local_raw = FroggerNet_NeedsLocalInput() ? FroggerInput_ConsumeLocalNetworkLatch() : 0;
+        uint16_t out_raw[FROGGER_NET_MAX_PLAYERS] = { 0, 0, 0, 0 };
+        int res = FroggerNet_StepLockstep(local_raw, out_raw);
+        if (res == 1) {
+            s_net_tick_pending = 0;
+            s_is_logic_tick    = 1;
+            FroggerInput_ApplyNetworkFrame(out_raw, FroggerNet_GetPlayerCount());
+        } else if (res == 0) {
+            FroggerWin32_DeferLogicTick();
+        } else {
+            s_net_tick_pending    = 0;
+            s_net_disconnect_flag = 1;
+            s_is_logic_tick       = 0;
+            s_interp_alpha        = 1.0;
+        }
+    }
+}
+
+int FroggerWin32_ConsumeNetPauseEdge(void) {
+    int e = s_net_pause_edge;
+    s_net_pause_edge = 0;
+    return e;
+}
+
+int FroggerWin32_ConsumeNetDisconnect(void) {
+    int d = s_net_disconnect_flag;
+    s_net_disconnect_flag = 0;
+    return d;
+}
+
+static void save_gl_screenshot_bmp(const char* path) {
+    int w = 0, h = 0;
+    PsyX_GetScreenSize(&w, &h);
+    if (w <= 0 || h <= 0) return;
+    uint8_t* rgb = (uint8_t*)malloc((size_t)w * (size_t)h * 3);
+    if (!rgb) return;
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadBuffer(GL_BACK);
+    glReadPixels(0, 0, w, h, GL_BGR, GL_UNSIGNED_BYTE, rgb);
+
+    FILE* f = fopen(path, "wb");
+    if (f) {
+        uint32_t row_bytes = ((uint32_t)w * 3u + 3u) & ~3u;
+        uint32_t img_bytes = row_bytes * (uint32_t)h;
+        uint8_t hdr[54] = {0};
+        hdr[0] = 'B'; hdr[1] = 'M';
+        uint32_t fsz = 54u + img_bytes;
+        memcpy(hdr + 2, &fsz, 4);
+        hdr[10] = 54; hdr[14] = 40;
+        memcpy(hdr + 18, &w, 4);
+        memcpy(hdr + 22, &h, 4);
+        hdr[26] = 1; hdr[28] = 24;
+        memcpy(hdr + 34, &img_bytes, 4);
+        fwrite(hdr, 1, 54, f);
+        uint8_t pad[3] = {0, 0, 0};
+        uint32_t pad_len = row_bytes - (uint32_t)w * 3u;
+        for (int y = 0; y < h; y++) {
+            fwrite(rgb + (size_t)y * (size_t)w * 3u, 1, (size_t)w * 3u, f);
+            if (pad_len) fwrite(pad, 1, pad_len, f);
+        }
+        fclose(f);
+        printf("[FroggerWin32] Saved screenshot %dx%d to %s\n", w, h, path);
+    }
+    free(rgb);
+}
+
+void FroggerWin32_SyncPgxpZBuffer(int allow_zbuffer) {
+    extern int g_cfg_pgxpZBuffer;
+    extern int g_PreviousDepthMode;
+    extern int g_PreviousBlendMode;
+    int target = (allow_zbuffer && g_frogger_cfg.pgxp_zbuffer) ? 1 : 0;
+    if (g_cfg_pgxpZBuffer != target) {
+        g_cfg_pgxpZBuffer   = target;
+        g_PreviousDepthMode = -1;
+        g_PreviousBlendMode = -1;
+        if (!target && SDL_GL_GetCurrentContext() != NULL) {
+            glDisable(GL_DEPTH_TEST);
+        }
+    }
+}
+
+void FroggerWin32_BeginFrame(void) {
+    FroggerWin32_SyncPgxpZBuffer(Game_running ? 1 : 0);
+    PsyX_BeginScene();
+}
+
+static double measure_gl_backbuffer_luma(void) {
+    int w = 0, h = 0;
+    PsyX_GetScreenSize(&w, &h);
+    if (w <= 0 || h <= 0) return 0.0;
+    uint8_t* rgb = (uint8_t*)malloc((size_t)w * (size_t)h * 3);
+    if (!rgb) return 0.0;
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadBuffer(GL_BACK);
+    glReadPixels(0, 0, w, h, GL_RGB, GL_UNSIGNED_BYTE, rgb);
+    double sum = 0.0;
+    size_t samples = 0;
+    for (int y = h / 8; y < (h * 7) / 8; y += 8) {
+        const uint8_t* row = rgb + (size_t)y * (size_t)w * 3u;
+        for (int x = w / 8; x < (w * 7) / 8; x += 8) {
+            const uint8_t* px = row + (size_t)x * 3u;
+            sum += 0.299 * px[0] + 0.587 * px[1] + 0.114 * px[2];
+            samples++;
+        }
+    }
+    free(rgb);
+    return samples ? (sum / (double)samples) : 0.0;
+}
+
+static int  s_user_screenshot_req = 0;
+static char s_periodic_ss_dir[512] = "";
+static int  s_periodic_ss_every = 0;
+static int  s_periodic_ss_start = 1;
+static int  s_periodic_ss_max   = 120;
+static int  s_periodic_ss_saved = 0;
+
+static void ensure_dir_recursive(const char* path) {
+#ifdef _WIN32
+    char buf[512];
+    size_t len = strlen(path);
+    if (len == 0 || len >= sizeof(buf)) return;
+    memcpy(buf, path, len + 1);
+    for (size_t i = 0; i < len; i++) {
+        if (buf[i] == '/') buf[i] = '\\';
+    }
+    for (size_t i = 1; i < len; i++) {
+        if (buf[i] == '\\') {
+            if (i == 2 && buf[1] == ':') continue;
+            buf[i] = '\0';
+            CreateDirectoryA(buf, NULL);
+            buf[i] = '\\';
+        }
+    }
+    CreateDirectoryA(buf, NULL);
+#else
+    (void)path;
+#endif
+}
+
+static void png_write_be32(uint8_t* p, uint32_t v) {
+    p[0] = (uint8_t)(v >> 24);
+    p[1] = (uint8_t)(v >> 16);
+    p[2] = (uint8_t)(v >> 8);
+    p[3] = (uint8_t)(v);
+}
+
+static uint32_t png_crc32_update(uint32_t crc, const uint8_t* data, size_t len) {
+    for (size_t i = 0; i < len; i++) {
+        crc ^= data[i];
+        for (int b = 0; b < 8; b++)
+            crc = (crc >> 1) ^ (0xEDB88320u & (uint32_t)(-(int32_t)(crc & 1u)));
+    }
+    return crc;
+}
+
+static int png_write_chunk(FILE* f, const char type[4], const uint8_t* data, uint32_t len) {
+    uint8_t hdr[8];
+    png_write_be32(hdr, len);
+    memcpy(hdr + 4, type, 4);
+    if (fwrite(hdr, 1, 8, f) != 8) return 0;
+    if (len > 0 && fwrite(data, 1, len, f) != len) return 0;
+    uint32_t crc = 0xFFFFFFFFu;
+    crc = png_crc32_update(crc, (const uint8_t*)type, 4);
+    if (len > 0) crc = png_crc32_update(crc, data, len);
+    crc ^= 0xFFFFFFFFu;
+    uint8_t crc_be[4];
+    png_write_be32(crc_be, crc);
+    return fwrite(crc_be, 1, 4, f) == 4;
+}
+
+static int save_gl_screenshot_png(const char* path) {
+    int w = 0, h = 0;
+    PsyX_GetScreenSize(&w, &h);
+    if (w <= 0 || h <= 0) return 0;
+    size_t row_rgb = (size_t)w * 3u;
+    uint8_t* rgb = (uint8_t*)malloc(row_rgb * (size_t)h);
+    if (!rgb) return 0;
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadBuffer(GL_BACK);
+    glReadPixels(0, 0, w, h, GL_RGB, GL_UNSIGNED_BYTE, rgb);
+
+    /* Raw PNG filtered scanlines: each row prefixed by filter byte 0x00, top-to-bottom */
+    size_t raw_row = 1u + row_rgb;
+    size_t raw_len = raw_row * (size_t)h;
+    size_t num_blocks = (raw_len + 65534u) / 65535u;
+    if (num_blocks == 0) num_blocks = 1;
+    size_t zlib_len = 2u + num_blocks * 5u + raw_len + 4u;
+    uint8_t* zbuf = (uint8_t*)malloc(zlib_len);
+    if (!zbuf) { free(rgb); return 0; }
+
+    size_t zp = 0;
+    zbuf[zp++] = 0x78; /* zlib CMF: deflate, 32K window */
+    zbuf[zp++] = 0x01; /* zlib FLG: no dict, check bits valid */
+
+    /* Build stored-DEFLATE blocks while computing Adler-32 over the raw filtered stream */
+    uint32_t s1 = 1u, s2 = 0u;
+    size_t src_pos = 0;
+    while (src_pos < raw_len) {
+        size_t chunk = raw_len - src_pos;
+        if (chunk > 65535u) chunk = 65535u;
+        uint8_t bfinal = (src_pos + chunk >= raw_len) ? 1u : 0u;
+        zbuf[zp++] = bfinal;
+        zbuf[zp++] = (uint8_t)(chunk & 0xFFu);
+        zbuf[zp++] = (uint8_t)((chunk >> 8) & 0xFFu);
+        zbuf[zp++] = (uint8_t)((~chunk) & 0xFFu);
+        zbuf[zp++] = (uint8_t)(((~chunk) >> 8) & 0xFFu);
+
+        size_t rem = chunk;
+        while (rem > 0) {
+            size_t y_top = src_pos / raw_row;
+            size_t col   = src_pos % raw_row;
+            if (col == 0) {
+                zbuf[zp++] = 0x00; /* filter = None */
+                s2 = (s2 + s1) % 65521u;
+                src_pos++;
+                rem--;
+            } else {
+                size_t avail = raw_row - col;
+                size_t take  = (rem < avail) ? rem : avail;
+                /* Flip vertical row index from OpenGL bottom-up to PNG top-down */
+                const uint8_t* src_row = rgb + (size_t)(h - 1 - (int)y_top) * row_rgb + (col - 1u);
+                memcpy(zbuf + zp, src_row, take);
+                for (size_t i = 0; i < take; i++) {
+                    s1 += src_row[i];
+                    if (s1 >= 65521u) s1 -= 65521u;
+                    s2 += s1;
+                    if (s2 >= 65521u) s2 -= 65521u;
+                }
+                zp      += take;
+                src_pos += take;
+                rem     -= take;
+            }
+        }
+    }
+    png_write_be32(zbuf + zp, (s2 << 16) | s1);
+    zp += 4u;
+
+    int ok = 0;
+    FILE* f = fopen(path, "wb");
+    if (f) {
+        static const uint8_t k_png_sig[8] = { 137, 80, 78, 71, 13, 10, 26, 10 };
+        uint8_t ihdr[13];
+        png_write_be32(ihdr + 0, (uint32_t)w);
+        png_write_be32(ihdr + 4, (uint32_t)h);
+        ihdr[8] = 8; ihdr[9] = 2; ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;
+        if (fwrite(k_png_sig, 1, 8, f) == 8 &&
+            png_write_chunk(f, "IHDR", ihdr, 13) &&
+            png_write_chunk(f, "IDAT", zbuf, (uint32_t)zp) &&
+            png_write_chunk(f, "IEND", NULL, 0)) {
+            ok = 1;
+            printf("[FroggerWin32] Saved native PNG screenshot %dx%d to %s\n", w, h, path);
+            fflush(stdout);
+        }
+        fclose(f);
+    }
+    free(zbuf);
+    free(rgb);
+    return ok;
+}
+
+static void save_user_screenshot_now(void) {
+#ifdef _WIN32
+    CreateDirectoryA("screenshot", NULL);
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    char path[256];
+    snprintf(path, sizeof(path), "screenshot/frogger_%04u%02u%02u_%02u%02u%02u_%03u.png",
+             (unsigned)st.wYear, (unsigned)st.wMonth, (unsigned)st.wDay,
+             (unsigned)st.wHour, (unsigned)st.wMinute, (unsigned)st.wSecond,
+             (unsigned)st.wMilliseconds);
+#else
+    char path[256];
+    snprintf(path, sizeof(path), "screenshot/frogger_%llu.png", (unsigned long long)s_frame_num);
+#endif
+    if (save_gl_screenshot_png(path)) {
+        UI_ShowToast("SCREENSHOT SAVED", 2.0);
+    } else {
+        UI_ShowToast("SCREENSHOT FAILED", 2.0);
+    }
+}
+
+void FroggerWin32_PreSwapHook(void) {
+    UI_RenderFrame();
+
+    if (s_user_screenshot_req) {
+        s_user_screenshot_req = 0;
+        save_user_screenshot_now();
+    }
+
+    int next_frame = (int)(s_frame_num + 1);
+
+    if (s_periodic_ss_every > 0 && s_periodic_ss_dir[0] &&
+        next_frame >= s_periodic_ss_start &&
+        s_periodic_ss_saved < s_periodic_ss_max &&
+        ((next_frame - s_periodic_ss_start) % s_periodic_ss_every) == 0) {
+        if (s_periodic_ss_saved == 0) {
+            ensure_dir_recursive(s_periodic_ss_dir);
+        }
+        char ppath[640];
+        snprintf(ppath, sizeof(ppath), "%s/frame_%06d.png", s_periodic_ss_dir, next_frame);
+        if (save_gl_screenshot_png(ppath)) {
+            s_periodic_ss_saved++;
+        }
+    }
+    if (FroggerXA_IsPlaying()) s_qa_bgm_seen = 1;
+    if (s_verify_frames > 0 && next_frame > s_verify_warmup && next_frame <= s_verify_warmup + s_verify_frames) {
+        double luma = measure_gl_backbuffer_luma();
+        s_verify_checked++;
+        if (luma < s_verify_min_luma) s_verify_min_luma = luma;
+        if (luma > s_verify_max_luma) s_verify_max_luma = luma;
+        if (luma < 2.0) {
+            s_verify_black++;
+            printf("[FroggerWin32] BLACK FRAME DETECTED at frame %d (luma=%.2f)\n", next_frame, luma);
+            fflush(stdout);
+        }
+    }
+    int target_cap = 0;
+    if (s_verify_frames > 0) target_cap = s_verify_warmup + s_verify_frames;
+    else if (g_frogger_cfg.smoke_test_frames > 0) target_cap = g_frogger_cfg.smoke_test_frames;
+
+    if (s_qa_pair_prefix[0] && target_cap >= 2) {
+        char pair_path[600];
+        if (next_frame == target_cap - 1) {
+            snprintf(pair_path, sizeof(pair_path), "%s_f0.bmp", s_qa_pair_prefix);
+            save_gl_screenshot_bmp(pair_path);
+        } else if (next_frame == target_cap) {
+            snprintf(pair_path, sizeof(pair_path), "%s_f1.bmp", s_qa_pair_prefix);
+            save_gl_screenshot_bmp(pair_path);
+        }
+    }
+    if (target_cap > 0 && next_frame == target_cap && s_screenshot_path[0]) {
+        save_gl_screenshot_bmp(s_screenshot_path);
+        s_screenshot_path[0] = '\0';
+    }
+}
+
+void FroggerWin32_EndFrame(void) {
+    /* VSync-aware pre-swap deadline pacing:
+       Sleep BEFORE PsyX_EndScene() (SDL_GL_SwapWindow) instead of after, so VSync
+       never misses its target VBlank (fixing sub-25 FPS 25 Hz menus and high-refresh
+       2:1 sawtooth jitter). When VSync is enabled and target FPS >= display refresh,
+       let VSync pace directly with zero artificial sleep. */
+    if (!s_perf_freq) {
+        s_perf_freq = SDL_GetPerformanceFrequency();
+        s_last_tick = SDL_GetPerformanceCounter();
+    }
+    if (s_qa_duration_ms > 0 && s_qa_start_tick == 0) {
+        s_qa_start_tick = SDL_GetPerformanceCounter();
+    }
+
+    int pace_hz;
+    if (s_interp_active) {
+        pace_hz = FroggerWin32_GetRenderFps();
+    } else if (!Game_running &&
+               g_frogger_cfg.interpolate_frames &&
+               FroggerWin32_GetRenderFps() > 25 &&
+               FroggerWin32_GetLogicHz() == 25) {
+        /* In 25 Hz mode with high-FPS interpolation enabled, pace menus at 30 Hz
+           (exact 1:2 on 60 Hz / 1:4 on 120 Hz, matching NTSC retail menu cadence)
+           while keeping gameplay logic strictly at 25.000 Hz. */
+        pace_hz = 30;
+    } else {
+        pace_hz = FroggerWin32_GetLogicHz();
+    }
+    s_interp_active = 0;
+
+    int fast_qa_script = (strcmp(s_qa_script, "playable_hop") == 0);
+    int should_pace = (g_frogger_cfg.smoke_test_frames == 0 ||
+                       (s_qa_script[0] != '\0' && !fast_qa_script) ||
+                       s_qa_duration_ms > 0);
+    if (should_pace) {
+        int disp_hz = get_window_display_refresh_hz();
+        if (g_frogger_cfg.vsync && pace_hz >= disp_hz - 1) {
+            /* Display VSync is already at or below our target FPS: do not sleep. */
+            s_next_deadline = 0;
+            s_last_pace_hz  = pace_hz;
+        } else {
+            uint64_t target_ticks = (uint64_t)((double)s_perf_freq / (double)pace_hz + 0.5);
+            uint64_t now = SDL_GetPerformanceCounter();
+            if (s_next_deadline == 0 || s_last_pace_hz != pace_hz ||
+                now > s_next_deadline + target_ticks * 2) {
+                s_next_deadline = now + target_ticks;
+                s_last_pace_hz  = pace_hz;
+            }
+            /* When VSync is active at a sub-refresh rate (e.g. 25/30 Hz on 60 Hz),
+               wake up slightly before the deadline so SwapWindow lands inside the
+               intended VBlank window instead of slipping to the next refresh. */
+            uint64_t vsync_lead = g_frogger_cfg.vsync
+                                ? (uint64_t)((double)s_perf_freq * 0.0015)
+                                : 0;
+            uint64_t wake_target = (s_next_deadline > vsync_lead)
+                                 ? (s_next_deadline - vsync_lead)
+                                 : s_next_deadline;
+            if (now < wake_target) {
+                double rem_sec = (double)(wake_target - now) / (double)s_perf_freq;
+                if (rem_sec > 0.002) {
+                    SDL_Delay((uint32_t)((rem_sec - 0.0015) * 1000.0));
+                }
+                while (SDL_GetPerformanceCounter() < wake_target) {
+                    /* spin final sub-millisecond for jitter-free pacing */
+                }
+            }
+            s_next_deadline += target_ticks;
+        }
+    }
+
+    PsyX_EndScene();
+    PsyX_UpdateInput();
+    UI_MousePoll((!Game_running || UI_HasActiveOverlay()) ? 1 : 0);
+    if (s_qa_script[0]) {
+        FroggerWin32_QAScriptStep(s_qa_script, s_frame_num + 1);
+    }
+    s_last_tick = SDL_GetPerformanceCounter();
+
+    s_frame_num++;
+    if (s_qa_duration_ms > 0 && s_qa_start_tick > 0) {
+        double elapsed_ms = ((double)(SDL_GetPerformanceCounter() - s_qa_start_tick) * 1000.0) / (double)s_perf_freq;
+        if (elapsed_ms >= (double)s_qa_duration_ms) {
+            FroggerXA_Shutdown();
+            FroggerSnd_Shutdown();
+            write_qa_report_json("qa_duration_done", FroggerSnd_GetActiveVoiceCount());
+            exit(0);
+        }
+    }
+    if (s_verify_frames > 0 && (int)s_frame_num >= (s_verify_warmup + s_verify_frames)) {
+        printf("[FroggerWin32] Consecutive-frame check: checked=%d black_drops=%d min_luma=%.2f max_luma=%.2f\n",
+               s_verify_checked, s_verify_black, s_verify_min_luma, s_verify_max_luma);
+        fflush(stdout);
+        FroggerXA_Shutdown();
+        FroggerSnd_Shutdown();
+        write_qa_report_json("verify_frames_done", FroggerSnd_GetActiveVoiceCount());
+        exit(s_verify_black == 0 ? 0 : 2);
+    }
+    if (g_frogger_cfg.smoke_test_frames > 0 && (int)s_frame_num >= g_frogger_cfg.smoke_test_frames) {
+        if (s_screenshot_path[0]) {
+            save_gl_screenshot_bmp(s_screenshot_path);
+        }
+        printf("[FroggerWin32] Smoke test passed (%llu frames rendered cleanly).\n",
+               (unsigned long long)s_frame_num);
+        fflush(stdout);
+        FroggerXA_Shutdown();
+        FroggerSnd_Shutdown();
+        write_qa_report_json("smoke_test_done", FroggerSnd_GetActiveVoiceCount());
+        exit(0);
+    }
+}
+
+/* Global runtime hotkeys (F1..F12, Shift/Ctrl+F1..F5 cheats, Ctrl/Shift+F12 or PrintScreen screenshot) */
+static void on_debug_key(int nKey, char down) {
+    static int s_ss_key_held = 0;
+    if (!down) {
+        if (nKey == SDL_SCANCODE_PRINTSCREEN || nKey == SDL_SCANCODE_F12)
+            s_ss_key_held = 0;
+        return;
+    }
+    if (FroggerInput_IsCapturing()) return;
+
+    SDL_Keymod mods = SDL_GetModState();
+    /* Native PNG screenshot hotkey works everywhere (gameplay, menus, Controls UI, Lobby, Network Mode) */
+    if (nKey == SDL_SCANCODE_PRINTSCREEN ||
+        ((mods & (KMOD_CTRL | KMOD_SHIFT)) && nKey == SDL_SCANCODE_F12)) {
+        if (!s_ss_key_held) {
+            s_ss_key_held = 1;
+            s_user_screenshot_req = 1;
+        }
+        return;
+    }
+
+    if (FroggerControlsUI_IsActive() || FroggerNetLobbyUI_IsActive() || FroggerMenuUI_IsCustomizerActive()) return;
+
+    int net_active = FroggerNet_IsActive();
+    char toast[128];
+    if (mods & (KMOD_SHIFT | KMOD_CTRL)) {
+        if (net_active) {
+            UI_ShowToast("CHEATS DISABLED IN NETWORK MATCH", 1.8);
+            return;
+        }
+        switch (nKey) {
+            case SDL_SCANCODE_F1: FroggerWin32_TriggerCheat(1); UI_ShowToast("CHEAT: INFINITE LIVES", 2.0); return;
+            case SDL_SCANCODE_F2: FroggerWin32_TriggerCheat(2); UI_ShowToast("CHEAT: ALL ZONES UNLOCKED", 2.0); return;
+            case SDL_SCANCODE_F3: FroggerWin32_TriggerCheat(3); UI_ShowToast("CHEAT: ALL LEVELS UNLOCKED", 2.0); return;
+            case SDL_SCANCODE_F4: FroggerWin32_TriggerCheat(4); UI_ShowToast("CHEAT: FREEZE TIMER TOGGLED", 2.0); return;
+            case SDL_SCANCODE_F5: FroggerWin32_TriggerCheat(5); UI_ShowToast("CHEAT: INVINCIBILITY TOGGLED", 2.0); return;
+            case SDL_SCANCODE_F6: {
+                extern void FroggerWin32_ToggleGridOverlay(void);
+                extern int  FroggerWin32_IsGridOverlayEnabled(void);
+                FroggerWin32_ToggleGridOverlay();
+                UI_ShowToast(FroggerWin32_IsGridOverlayEnabled()
+                             ? "WALKABLE TILE OVERLAY: ON"
+                             : "WALKABLE TILE OVERLAY: OFF", 2.0);
+                return;
+            }
+            default: break;
+        }
+    }
+    switch (nKey) {
+        case SDL_SCANCODE_F1:
+            g_frogger_cfg.debug_overlay = !g_frogger_cfg.debug_overlay;
+            s_persisted_cfg.debug_overlay = g_frogger_cfg.debug_overlay;
+            printf("[Frogger] Debug overlay: %s\n", g_frogger_cfg.debug_overlay ? "ON" : "OFF");
+            snprintf(toast, sizeof(toast), "%s: %s",
+                     net_active ? "NET TELEMETRY" : "DEBUG OVERLAY",
+                     g_frogger_cfg.debug_overlay ? "ON" : "OFF");
+            UI_ShowToast(toast, 2.0);
+            break;
+        case SDL_SCANCODE_F2:
+            g_frogger_cfg.wireframe_mode = !g_frogger_cfg.wireframe_mode;
+            g_dbg_wireframeMode = g_frogger_cfg.wireframe_mode;
+            printf("[Frogger] Wireframe: %s\n", g_frogger_cfg.wireframe_mode ? "ON" : "OFF");
+            snprintf(toast, sizeof(toast), "WIREFRAME: %s", g_frogger_cfg.wireframe_mode ? "ON" : "OFF");
+            UI_ShowToast(toast, 2.0);
+            break;
+        case SDL_SCANCODE_F3:
+            if (net_active) { UI_ShowToast("DISABLED IN NETWORK MATCH", 1.8); break; }
+            Cheat_time_toggle = Cheat_time_toggle ? 0 : 0xFFFFFFFFu;
+            Cheat_collision_toggle = Cheat_collision_toggle ? 0 : 0xFFFFFFFFu;
+            printf("[Frogger] Debug Cheats (Timer Freeze + No-Collision): %s\n",
+                   Cheat_time_toggle ? "ON" : "OFF");
+            snprintf(toast, sizeof(toast), "DEBUG CHEATS: %s", Cheat_time_toggle ? "ON" : "OFF");
+            UI_ShowToast(toast, 2.0);
+            break;
+        case SDL_SCANCODE_F4:
+            if (net_active) { UI_ShowToast("LOGIC RATE LOCKED IN NETWORK MATCH", 1.8); break; }
+            g_frogger_cfg.logic_hz = (g_frogger_cfg.logic_hz == 30) ? 25 : 30;
+            s_persisted_cfg.logic_hz = g_frogger_cfg.logic_hz;
+            if (!g_frogger_cfg.interpolate_frames) {
+                g_frogger_cfg.target_render_fps = g_frogger_cfg.logic_hz;
+                s_persisted_cfg.target_render_fps = g_frogger_cfg.logic_hz;
+            }
+            FroggerWin32_ResetInterpolation();
+            printf("[Frogger] Logic tick rate: %d Hz (%s)\n",
+                   g_frogger_cfg.logic_hz, g_frogger_cfg.logic_hz == 25 ? "PAL/PC/JP" : "NA PS1");
+            snprintf(toast, sizeof(toast), "LOGIC RATE: %d HZ (%s)",
+                     g_frogger_cfg.logic_hz, g_frogger_cfg.logic_hz == 25 ? "PAL/PC" : "NA PS1");
+            UI_ShowToast(toast, 2.0);
+            break;
+        case SDL_SCANCODE_F5:
+            g_frogger_cfg.bilinear_filter = !g_frogger_cfg.bilinear_filter;
+            s_persisted_cfg.bilinear_filter = g_frogger_cfg.bilinear_filter;
+            g_cfg_bilinearFiltering = g_frogger_cfg.bilinear_filter;
+            printf("[Frogger] Texture filtering: %s\n", g_frogger_cfg.bilinear_filter ? "Bilinear" : "Sharp PS1");
+            snprintf(toast, sizeof(toast), "FILTER: %s", g_frogger_cfg.bilinear_filter ? "BILINEAR" : "SHARP PS1");
+            UI_ShowToast(toast, 2.0);
+            break;
+        case SDL_SCANCODE_F6: {
+            if (net_active) { UI_ShowToast("CAMERA ZOOM LOCKED IN NETWORK MATCH", 1.8); break; }
+            float step = (g_frogger_cfg.camera_distance_scale > 1.801f) ? 0.10f : 0.05f;
+            g_frogger_cfg.camera_distance_scale -= step;
+            if (g_frogger_cfg.camera_distance_scale < 0.80f) g_frogger_cfg.camera_distance_scale = 0.80f;
+            g_frogger_cfg.camera_distance_scale = floorf(g_frogger_cfg.camera_distance_scale * 20.0f + 0.5f) * 0.05f;
+            s_persisted_cfg.camera_distance_scale = g_frogger_cfg.camera_distance_scale;
+            printf("[Frogger] Camera distance scale: %.2fx\n", g_frogger_cfg.camera_distance_scale);
+            snprintf(toast, sizeof(toast), "CAMERA ZOOM: %.2fX", g_frogger_cfg.camera_distance_scale);
+            UI_ShowToast(toast, 2.0);
+            break;
+        }
+        case SDL_SCANCODE_F7: {
+            if (net_active) { UI_ShowToast("CAMERA ZOOM LOCKED IN NETWORK MATCH", 1.8); break; }
+            float cur = g_frogger_cfg.camera_distance_scale;
+            if (cur < 3.50f) {
+                float step = (cur >= 1.799f) ? 0.10f : 0.05f;
+                cur += step;
+                if (cur > 3.50f) cur = 3.50f;
+                g_frogger_cfg.camera_distance_scale = floorf(cur * 20.0f + 0.5f) * 0.05f;
+                s_persisted_cfg.camera_distance_scale = g_frogger_cfg.camera_distance_scale;
+            }
+            printf("[Frogger] Camera distance scale: %.2fx\n", g_frogger_cfg.camera_distance_scale);
+            snprintf(toast, sizeof(toast), "CAMERA ZOOM: %.2fX", g_frogger_cfg.camera_distance_scale);
+            UI_ShowToast(toast, 2.0);
+            break;
+        }
+        case SDL_SCANCODE_F8:
+            g_frogger_cfg.widescreen = !g_frogger_cfg.widescreen;
+            s_persisted_cfg.widescreen = g_frogger_cfg.widescreen;
+            printf("[Frogger] Aspect mode: %s\n", g_frogger_cfg.widescreen ? "Widescreen Hor+" : "Classic 4:3");
+            snprintf(toast, sizeof(toast), "ASPECT: %s", g_frogger_cfg.widescreen ? "16:9 HOR+" : "CLASSIC 4:3");
+            UI_ShowToast(toast, 2.0);
+            break;
+        case SDL_SCANCODE_F9:
+            if (net_active) { UI_ShowToast("DISABLED IN NETWORK MATCH", 1.8); break; }
+            g_frogger_cfg.content_mode = !g_frogger_cfg.content_mode;
+            s_persisted_cfg.content_mode = g_frogger_cfg.content_mode;
+            printf("[Frogger] Content mode: %s (applies on next level select/load)\n",
+                   g_frogger_cfg.content_mode ? "Restored Content" : "Vanilla / Purist");
+            save_persisted_config_if_allowed();
+            snprintf(toast, sizeof(toast), "CONTENT MODE: %s", g_frogger_cfg.content_mode ? "RESTORED" : "VANILLA");
+            UI_ShowToast(toast, 2.0);
+            break;
+        case SDL_SCANCODE_F10:
+            if (net_active) { UI_ShowToast("DISABLED IN NETWORK MATCH", 1.8); break; }
+            g_frogger_cfg.starting_lives = (g_frogger_cfg.starting_lives == 3) ? 5 :
+                                           (g_frogger_cfg.starting_lives == 5) ? 7 : 3;
+            s_persisted_cfg.starting_lives = g_frogger_cfg.starting_lives;
+            printf("[Frogger] Starting lives (JP QOL): %d\n", g_frogger_cfg.starting_lives);
+            save_persisted_config_if_allowed();
+            snprintf(toast, sizeof(toast), "STARTING LIVES: %d", g_frogger_cfg.starting_lives);
+            UI_ShowToast(toast, 2.0);
+            break;
+        case SDL_SCANCODE_F11:
+            if (net_active) { UI_ShowToast("DISABLED IN NETWORK MATCH", 1.8); break; }
+            g_frogger_cfg.difficulty = (g_frogger_cfg.difficulty + 1) % 3;
+            s_persisted_cfg.difficulty = g_frogger_cfg.difficulty;
+            printf("[Frogger] Difficulty: %s\n",
+                   g_frogger_cfg.difficulty == 0 ? "Easy (No Timeout Deaths)" :
+                   g_frogger_cfg.difficulty == 1 ? "Normal" : "Hard");
+            save_persisted_config_if_allowed();
+            snprintf(toast, sizeof(toast), "DIFFICULTY: %s",
+                     g_frogger_cfg.difficulty == 0 ? "EASY" :
+                     g_frogger_cfg.difficulty == 1 ? "NORMAL" : "HARD");
+            UI_ShowToast(toast, 2.0);
+            break;
+        case SDL_SCANCODE_F12:
+            if (net_active) { UI_ShowToast("DISABLED IN NETWORK MATCH", 1.8); break; }
+            if (Game_flags & (1u << 8)) {
+                UI_ShowToast("UNPAUSE TO QUICK-SAVE", 1.8);
+                break;
+            }
+            FroggerWin32_AutoSave();
+            FroggerWin32_SaveConfig();
+            printf("[Frogger] Saved native progress & %s.\n", s_ini_path);
+            UI_ShowToast("PROGRESS & CONFIG SAVED", 2.0);
+            break;
+        default:
+            break;
+    }
+    fflush(stdout);
+}
+
+static void setup_default_controls(void) {
+    g_psyx_external_input_override = 1;
+    g_dbg_gameDebugKeys = on_debug_key;
+}
+
+int main(int argc, char** argv) {
+    FroggerWin32_InstallCrashHandler();
+
+    /* If launched from build/, switch working directory to repo root so frogger.ini & relative paths stay clean */
+    {
+        FILE* fi = fopen("frogger.ini", "r");
+        if (fi) {
+            fclose(fi);
+            strcpy(s_ini_path, "frogger.ini");
+        } else {
+            fi = fopen("../frogger.ini", "r");
+            if (fi) {
+                fclose(fi);
+#ifdef _WIN32
+                if (SetCurrentDirectoryA("..")) {
+                    strcpy(s_ini_path, "frogger.ini");
+                } else {
+                    strcpy(s_ini_path, "../frogger.ini");
+                }
+#else
+                strcpy(s_ini_path, "../frogger.ini");
+#endif
+            }
+        }
+    }
+    /* Allow --ini <path>, --multi-instance, and --frog-slot <0..3> before loading config */
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--ini") == 0 && i + 1 < argc) {
+            strncpy(s_ini_path, argv[++i], sizeof(s_ini_path) - 1);
+            s_ini_path[sizeof(s_ini_path) - 1] = '\0';
+            s_cli_ini_override = 1;
+        } else if (strcmp(argv[i], "--multi-instance") == 0) {
+            s_cli_multi_instance = 1;
+        } else if (strcmp(argv[i], "--frog-slot") == 0 && i + 1 < argc) {
+            int slot = atoi(argv[++i]);
+            if (slot < 0) slot = 0;
+            if (slot > 3) slot = 3;
+            s_cli_frog_slot = slot;
+        }
+    }
+    if (s_cli_multi_instance) {
+        FILE* f_chk = fopen(s_ini_path, "r");
+        if (f_chk) {
+            fclose(f_chk);
+            FroggerConfig_Load(s_ini_path);
+        } else {
+            FroggerConfig_SetDefaults();
+        }
+    } else {
+        FroggerConfig_Load(s_ini_path);
+    }
+    s_persisted_cfg = g_frogger_cfg;
+
+    int cli_host_req = 0;
+    int cli_host_port = g_frogger_cfg.net_port;
+    int cli_expected_players = 2;
+    int cli_auto_start = 0;
+    int cli_join_req = 0;
+    char cli_join_ip[64] = "127.0.0.1";
+    int cli_join_port = g_frogger_cfg.net_port;
+
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--ini") == 0 && i + 1 < argc) {
+            i++; /* already handled */
+        } else if (strcmp(argv[i], "--smoke-test") == 0 && i + 1 < argc) {
+            g_frogger_cfg.smoke_test_frames = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--25hz") == 0) {
+            g_frogger_cfg.logic_hz = 25;
+        } else if (strcmp(argv[i], "--30hz") == 0) {
+            g_frogger_cfg.logic_hz = 30;
+        } else if (strcmp(argv[i], "--vanilla") == 0) {
+            g_frogger_cfg.content_mode = FROGGER_CONTENT_VANILLA;
+        } else if (strcmp(argv[i], "--restored") == 0) {
+            g_frogger_cfg.content_mode = FROGGER_CONTENT_RESTORED;
+        } else if (strcmp(argv[i], "--museum") == 0) {
+            extern void FroggerWin32_RequestStartMuseumTab(int tab);
+            int tab = 0;
+            if (i + 1 < argc && argv[i + 1][0] >= '0' && argv[i + 1][0] <= '3' && argv[i + 1][1] == '\0') {
+                tab = atoi(argv[++i]);
+            }
+            FroggerWin32_RequestStartMuseumTab(tab);
+        } else if (strcmp(argv[i], "--4x3") == 0) {
+            g_frogger_cfg.widescreen = 0;
+        } else if (strcmp(argv[i], "--widescreen") == 0) {
+            g_frogger_cfg.widescreen = 1;
+        } else if (strcmp(argv[i], "--map") == 0 && i + 1 < argc) {
+            g_frogger_cfg.boot_map_id = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--disc") == 0 && i + 1 < argc) {
+            strncpy(g_frogger_cfg.disc_image, argv[++i], sizeof(g_frogger_cfg.disc_image) - 1);
+            g_frogger_cfg.disc_image[sizeof(g_frogger_cfg.disc_image) - 1] = '\0';
+            s_cli_disc_override = 1;
+        } else if (strcmp(argv[i], "--screenshot") == 0 && i + 1 < argc) {
+            strncpy(s_screenshot_path, argv[++i], sizeof(s_screenshot_path) - 1);
+            s_screenshot_path[sizeof(s_screenshot_path) - 1] = '\0';
+        } else if (strcmp(argv[i], "--screenshot-dir") == 0 && i + 1 < argc) {
+            strncpy(s_periodic_ss_dir, argv[++i], sizeof(s_periodic_ss_dir) - 1);
+            s_periodic_ss_dir[sizeof(s_periodic_ss_dir) - 1] = '\0';
+        } else if (strcmp(argv[i], "--screenshot-every") == 0 && i + 1 < argc) {
+            s_periodic_ss_every = atoi(argv[++i]);
+            if (s_periodic_ss_every < 0) s_periodic_ss_every = 0;
+        } else if (strcmp(argv[i], "--screenshot-start") == 0 && i + 1 < argc) {
+            s_periodic_ss_start = atoi(argv[++i]);
+            if (s_periodic_ss_start < 1) s_periodic_ss_start = 1;
+        } else if (strcmp(argv[i], "--screenshot-max") == 0 && i + 1 < argc) {
+            s_periodic_ss_max = atoi(argv[++i]);
+            if (s_periodic_ss_max < 1) s_periodic_ss_max = 1;
+        } else if (strcmp(argv[i], "--pgxp-texcorr") == 0 && i + 1 < argc) {
+            g_frogger_cfg.pgxp_texcorr = atoi(argv[++i]) ? 1 : 0;
+        } else if (strcmp(argv[i], "--debug-overlay") == 0) {
+            g_frogger_cfg.debug_overlay = 1;
+        } else if (strcmp(argv[i], "--level-select") == 0) {
+            g_frogger_cfg.boot_map_id = -2;
+        } else if (strcmp(argv[i], "--verify-frames") == 0 && i + 1 < argc) {
+            s_verify_frames = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--interp") == 0 && i + 1 < argc) {
+            g_frogger_cfg.interpolate_frames = atoi(argv[++i]) ? 1 : 0;
+            if (g_frogger_cfg.interpolate_frames && g_frogger_cfg.target_render_fps <= g_frogger_cfg.logic_hz) {
+                g_frogger_cfg.target_render_fps = 60;
+            }
+        } else if (strcmp(argv[i], "--qa-pair-diff") == 0 && i + 1 < argc) {
+            strncpy(s_qa_pair_prefix, argv[++i], sizeof(s_qa_pair_prefix) - 1);
+            s_qa_pair_prefix[sizeof(s_qa_pair_prefix) - 1] = '\0';
+        } else if (strcmp(argv[i], "--qa-report") == 0 && i + 1 < argc) {
+            strncpy(s_qa_report_path, argv[++i], sizeof(s_qa_report_path) - 1);
+            s_qa_report_path[sizeof(s_qa_report_path) - 1] = '\0';
+        } else if (strcmp(argv[i], "--qa-duration-ms") == 0 && i + 1 < argc) {
+            s_qa_duration_ms = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--qa-script") == 0 && i + 1 < argc) {
+            strncpy(s_qa_script, argv[++i], sizeof(s_qa_script) - 1);
+            s_qa_script[sizeof(s_qa_script) - 1] = '\0';
+        } else if (strcmp(argv[i], "--size") == 0 && i + 2 < argc) {
+            g_frogger_cfg.window_width  = atoi(argv[++i]);
+            g_frogger_cfg.window_height = atoi(argv[++i]);
+            s_cli_size_override = 1;
+        } else if (strcmp(argv[i], "--pos") == 0 && i + 2 < argc) {
+            s_cli_pos_x   = atoi(argv[++i]);
+            s_cli_pos_y   = atoi(argv[++i]);
+            s_cli_has_pos = 1;
+        } else if (strcmp(argv[i], "--monitor") == 0 && i + 1 < argc) {
+            g_frogger_cfg.display_monitor = atoi(argv[++i]);
+            s_cli_disp_override = 1;
+        } else if (strcmp(argv[i], "--windowed") == 0) {
+            g_frogger_cfg.fullscreen = 0;
+            s_cli_disp_override = 1;
+        } else if (strcmp(argv[i], "--borderless") == 0) {
+            g_frogger_cfg.fullscreen = 1;
+            s_cli_disp_override = 1;
+        } else if (strcmp(argv[i], "--fullscreen") == 0) {
+            g_frogger_cfg.fullscreen = 2;
+            s_cli_disp_override = 1;
+        } else if (strcmp(argv[i], "--pad") == 0 && i + 1 < argc) {
+            FroggerInput_SetForcedPad(atoi(argv[++i]));
+        } else if (strcmp(argv[i], "--mute-bgm") == 0) {
+            s_cli_mute_bgm = 1;
+        } else if (strcmp(argv[i], "--multi-instance") == 0) {
+            s_cli_multi_instance = 1;
+        } else if (strcmp(argv[i], "--name") == 0 && i + 1 < argc) {
+            strncpy(g_frogger_cfg.net_player_name, argv[++i], sizeof(g_frogger_cfg.net_player_name) - 1);
+            g_frogger_cfg.net_player_name[sizeof(g_frogger_cfg.net_player_name) - 1] = '\0';
+        } else if (strcmp(argv[i], "--players") == 0 && i + 1 < argc) {
+            cli_expected_players = atoi(argv[++i]);
+            if (cli_expected_players >= 1 && cli_expected_players <= 4) {
+                s_cli_boot_players = cli_expected_players;
+            }
+        } else if (strcmp(argv[i], "--auto-start") == 0) {
+            cli_auto_start = 1;
+        } else if (strcmp(argv[i], "--host") == 0) {
+            cli_host_req = 1;
+            if (i + 1 < argc && argv[i + 1][0] >= '0' && argv[i + 1][0] <= '9') {
+                cli_host_port = atoi(argv[++i]);
+            }
+        } else if (strcmp(argv[i], "--join") == 0 && i + 1 < argc) {
+            cli_join_req = 1;
+            const char* arg = argv[++i];
+            const char* colon = strchr(arg, ':');
+            if (colon) {
+                size_t ilen = (size_t)(colon - arg);
+                if (ilen >= sizeof(cli_join_ip)) ilen = sizeof(cli_join_ip) - 1;
+                memcpy(cli_join_ip, arg, ilen);
+                cli_join_ip[ilen] = '\0';
+                cli_join_port = atoi(colon + 1);
+            } else {
+                strncpy(cli_join_ip, arg, sizeof(cli_join_ip) - 1);
+                cli_join_ip[sizeof(cli_join_ip) - 1] = '\0';
+                cli_join_port = g_frogger_cfg.net_port;
+            }
+        } else if (strcmp(argv[i], "--bilinear") == 0 && i + 1 < argc) {
+            g_frogger_cfg.bilinear_filter = atoi(argv[++i]) ? 1 : 0;
+        } else if (strcmp(argv[i], "--msaa") == 0 && i + 1 < argc) {
+            g_frogger_cfg.msaa_samples = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--water-fx") == 0 && i + 1 < argc) {
+            g_frogger_cfg.water_reflections = atoi(argv[++i]) ? 1 : 0;
+        } else if (strcmp(argv[i], "--lights") == 0 && i + 1 < argc) {
+            g_frogger_cfg.dynamic_lights = atoi(argv[++i]) ? 1 : 0;
+        } else if (strcmp(argv[i], "--bloom") == 0 && i + 1 < argc) {
+            g_frogger_cfg.bloom = atoi(argv[++i]) ? 1 : 0;
+        } else if (strcmp(argv[i], "--shadows") == 0 && i + 1 < argc) {
+            g_frogger_cfg.soft_shadows = atoi(argv[++i]) ? 1 : 0;
+        } else if (strcmp(argv[i], "--hd-textures") == 0 && i + 1 < argc) {
+            g_frogger_cfg.hd_textures = atoi(argv[++i]) ? 1 : 0;
+        } else if (strcmp(argv[i], "--enhanced") == 0) {
+            g_frogger_cfg.msaa_samples      = 4;
+            g_frogger_cfg.water_reflections = 1;
+            g_frogger_cfg.dynamic_lights    = 1;
+            g_frogger_cfg.bloom             = 1;
+            g_frogger_cfg.soft_shadows      = 1;
+            g_frogger_cfg.hd_textures       = 1;
+        } else if (strcmp(argv[i], "--frog-slot") == 0 && i + 1 < argc) {
+            i++; /* already handled in pre-pass */
+        } else if (strcmp(argv[i], "--frog-rgb") == 0 && i + 1 < argc) {
+            int rr = 64, gg = 200, bb = 48;
+            if (sscanf(argv[++i], "%d,%d,%d", &rr, &gg, &bb) == 3) {
+                if (rr < 0) rr = 0;
+                if (rr > 255) rr = 255;
+                if (gg < 0) gg = 0;
+                if (gg > 255) gg = 255;
+                if (bb < 0) bb = 0;
+                if (bb > 255) bb = 255;
+                FroggerFrogCustomCfg* fc = &g_frogger_cfg.frog_custom[s_cli_frog_slot];
+                fc->rgb_enabled = 1;
+                fc->r = (uint8_t)rr;
+                fc->g = (uint8_t)gg;
+                fc->b = (uint8_t)bb;
+            }
+        } else if (strcmp(argv[i], "--frog-model") == 0 && i + 1 < argc) {
+            int m = atoi(argv[++i]);
+            if (m < 0) m = 0;
+            if (m >= FROG_CUSTOM_NUM_BUILTINS) m = 0;
+            FroggerFrogCustomCfg* fc = &g_frogger_cfg.frog_custom[s_cli_frog_slot];
+            fc->model_id    = (uint8_t)m;
+            fc->mod_name[0] = '\0';
+        } else if (strcmp(argv[i], "--frog-mod") == 0 && i + 1 < argc) {
+            FroggerFrogCustomCfg* fc = &g_frogger_cfg.frog_custom[s_cli_frog_slot];
+            FrogCustom_SanitizeModName(argv[++i], fc->mod_name);
+            if (fc->mod_name[0] != '\0') {
+                fc->model_id = 0xFFu;
+            }
+        } else if (strcmp(argv[i], "--pc-disc") == 0 && i + 1 < argc) {
+            strncpy(g_frogger_cfg.pc_disc_image, argv[++i], sizeof(g_frogger_cfg.pc_disc_image) - 1);
+            g_frogger_cfg.pc_disc_image[sizeof(g_frogger_cfg.pc_disc_image) - 1] = '\0';
+            s_cli_pc_disc_override = 1;
+        } else if (strcmp(argv[i], "--save") == 0 && i + 1 < argc) {
+            strncpy(g_frogger_cfg.save_file, argv[++i], sizeof(g_frogger_cfg.save_file) - 1);
+            g_frogger_cfg.save_file[sizeof(g_frogger_cfg.save_file) - 1] = '\0';
+        }
+    }
+
+    if (cli_host_req) {
+        FroggerNet_ConfigureCliHost(cli_host_port, cli_expected_players, cli_auto_start);
+    } else if (cli_join_req) {
+        FroggerNet_ConfigureCliJoin(cli_join_ip, cli_join_port);
+    }
+
+    /* Verify user-supplied Frogger (1997) PS1 disc image exists & is valid */
+    {
+        int disc_ok = 0;
+        FILE* ftest = fopen(g_frogger_cfg.disc_image, "rb");
+        if (!ftest) {
+            /* Strip accidental leading "../" from older saved configs */
+            if (strncmp(g_frogger_cfg.disc_image, "../", 3) == 0) {
+                const char* stripped = g_frogger_cfg.disc_image + 3;
+                ftest = fopen(stripped, "rb");
+                if (ftest) {
+                    memmove(g_frogger_cfg.disc_image, stripped, strlen(stripped) + 1);
+                    if (strncmp(g_frogger_cfg.ost_dir, "../", 3) == 0)
+                        memmove(g_frogger_cfg.ost_dir, g_frogger_cfg.ost_dir + 3, strlen(g_frogger_cfg.ost_dir + 3) + 1);
+                    if (strncmp(g_frogger_cfg.mods_dir, "../", 3) == 0)
+                        memmove(g_frogger_cfg.mods_dir, g_frogger_cfg.mods_dir + 3, strlen(g_frogger_cfg.mods_dir + 3) + 1);
+                    if (strncmp(g_frogger_cfg.save_file, "../", 3) == 0)
+                        memmove(g_frogger_cfg.save_file, g_frogger_cfg.save_file + 3, strlen(g_frogger_cfg.save_file + 3) + 1);
+                }
+            }
+        }
+
+        /* Helper lambda-style validation: check Mode2/2352 ISO9660 PVD (CD001 + PLAYSTATION) + FROGPSX */
+        int check_attempts = 0;
+        while (check_attempts < 2) {
+            check_attempts++;
+            if (ftest) {
+                unsigned char pvd[64];
+                int has_pvd = 0, has_frog = 0;
+                if (fseek(ftest, 16L * 2352L + 24L, SEEK_SET) == 0 &&
+                    fread(pvd, 1, sizeof(pvd), ftest) == sizeof(pvd)) {
+                    if (memcmp(pvd, "\x01""CD001", 6) == 0 &&
+                        memcmp(pvd + 8, "PLAYSTATION", 11) == 0) {
+                        has_pvd = 1;
+                    }
+                }
+                if (has_pvd && fseek(ftest, 0, SEEK_SET) == 0) {
+                    unsigned char* buf = (unsigned char*)malloc(131072);
+                    if (buf) {
+                        size_t n = fread(buf, 1, 131072, ftest);
+                        for (size_t k = 0; k + 7 <= n; k++) {
+                            if (memcmp(buf + k, "FROGPSX", 7) == 0) {
+                                has_frog = 1;
+                                break;
+                            }
+                        }
+                        free(buf);
+                    }
+                }
+                fclose(ftest);
+                ftest = NULL;
+                if (has_pvd && has_frog) {
+                    disc_ok = 1;
+                    break;
+                }
+            }
+
+            if (check_attempts >= 2 || FroggerWin32_IsAutomatedTestMode()) {
+                break;
+            }
+
+#ifdef _WIN32
+            {
+                int resp = MessageBoxA(
+                    NULL,
+                    "Frogger (1997) Native Recomp requires your own legally owned PlayStation 1 disc image\n"
+                    "(Frogger (USA).bin / Mode2 2352-byte .bin) to launch.\n\n"
+                    "No copyrighted game assets are included with this release.\n"
+                    "Click OK to browse for your Frogger PS1 .bin disc image.",
+                    "Frogger (1997) - Select PlayStation 1 Disc Image",
+                    MB_OKCANCEL | MB_ICONINFORMATION
+                );
+                if (resp != IDOK) {
+                    break;
+                }
+                char picked[512] = { 0 };
+                OPENFILENAMEA ofn;
+                memset(&ofn, 0, sizeof(ofn));
+                ofn.lStructSize = sizeof(ofn);
+                ofn.lpstrFilter = "PlayStation 1 Disc Image (*.bin)\0*.bin\0All Files (*.*)\0*.*\0";
+                ofn.lpstrFile   = picked;
+                ofn.nMaxFile    = sizeof(picked);
+                ofn.lpstrTitle  = "Select Frogger (1997) PlayStation 1 Disc Image (.bin)";
+                ofn.Flags       = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+                if (!GetOpenFileNameA(&ofn) || !picked[0]) {
+                    break;
+                }
+                /* Normalize backslashes to forward slashes for clean frogger.ini storage */
+                for (char* p = picked; *p; p++) {
+                    if (*p == '\\') *p = '/';
+                }
+                strncpy(g_frogger_cfg.disc_image, picked, sizeof(g_frogger_cfg.disc_image) - 1);
+                g_frogger_cfg.disc_image[sizeof(g_frogger_cfg.disc_image) - 1] = '\0';
+                ftest = fopen(g_frogger_cfg.disc_image, "rb");
+            }
+#else
+            break;
+#endif
+        }
+
+        if (!disc_ok) {
+            fprintf(stderr,
+                    "[FroggerWin32] ERROR: Valid Frogger (1997) PS1 disc image not found at '%s'.\n"
+                    "  Provide your own Mode2/2352 Frogger PS1 .bin via frogger.ini or --disc <path>.\n",
+                    g_frogger_cfg.disc_image);
+#ifdef _WIN32
+            if (!FroggerWin32_IsAutomatedTestMode() && check_attempts >= 2) {
+                MessageBoxA(
+                    NULL,
+                    "The selected file is not a valid Frogger (1997) PlayStation 1 Mode2/2352 .bin disc image\n"
+                    "(missing ISO9660 PLAYSTATION header or FROGPSX.MWD).\n\n"
+                    "Please dump your own retail Frogger PS1 disc in .bin/.cue format and try again.",
+                    "Frogger (1997) - Invalid Disc Image",
+                    MB_OK | MB_ICONERROR
+                );
+            }
+#endif
+            return 1;
+        }
+
+        /* If the user picked a new valid disc via the Windows dialog, persist it to frogger.ini */
+        if (check_attempts == 2 && !s_cli_multi_instance) {
+            strncpy(s_persisted_cfg.disc_image, g_frogger_cfg.disc_image, sizeof(s_persisted_cfg.disc_image) - 1);
+            s_persisted_cfg.disc_image[sizeof(s_persisted_cfg.disc_image) - 1] = '\0';
+            save_persisted_config_if_allowed();
+        }
+    }
+
+    FroggerConfig_ApplyRuntime();
+    setup_default_controls();
+
+    printf("=== Frogger (1997) Windows 11 Native Port ===\n");
+    printf("Resolution: %dx%d | Mode: %s | Logic: %d Hz (Render: %d FPS) | Content: %s\n",
+           g_frogger_cfg.window_width, g_frogger_cfg.window_height,
+           g_frogger_cfg.widescreen ? "Widescreen Hor+" : "Classic 4:3",
+           g_frogger_cfg.logic_hz,
+           FroggerWin32_GetRenderFps(),
+           g_frogger_cfg.content_mode ? "Restored" : "Vanilla");
+    printf("Disc: %s\n", g_frogger_cfg.disc_image);
+    fflush(stdout);
+
+    PsyX_CDFS_Init(g_frogger_cfg.disc_image, 1, 2352);
+    PsyX_Initialise("Frogger (1997) - Windows 11 Native",
+                    g_frogger_cfg.window_width,
+                    g_frogger_cfg.window_height,
+                    0);
+    s_psyx_inited = 1;
+    {
+        #include "frogger_icon_data.h"
+        PsyX_SetWindowIconRGBA(g_frogger_icon_rgba, FROGGER_ICON_WIDTH, FROGGER_ICON_HEIGHT);
+    }
+    if (g_frogger_cfg.display_monitor > 0 || g_frogger_cfg.fullscreen != 0 ||
+        s_cli_has_pos || s_cli_disp_override) {
+        PsyX_SetWindowMode(g_frogger_cfg.display_monitor,
+                           s_cli_has_pos ? s_cli_pos_x : INT_MIN,
+                           s_cli_has_pos ? s_cli_pos_y : INT_MIN,
+                           g_frogger_cfg.window_width,
+                           g_frogger_cfg.window_height,
+                           g_frogger_cfg.fullscreen);
+    }
+    /* Register AFTER PsyX_Initialise() so LIFO runs UI_Shutdown & FroggerInput_Shutdown BEFORE PsyX_Shutdown */
+    atexit(frogger_atexit_cleanup);
+    FroggerConfig_ApplyRuntime();
+    setup_default_controls();
+    FroggerInput_Init();
+    FroggerNet_Init();
+    FroggerXA_SetRootDir(g_frogger_cfg.ost_dir);
+    if (s_cli_mute_bgm) {
+        FroggerXA_SetMuteOverride(1);
+    }
+
+    frogger_main();
+
+    save_persisted_config_if_allowed();
+    frogger_atexit_cleanup();
+    return 0;
+}

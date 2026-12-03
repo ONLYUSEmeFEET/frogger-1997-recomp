@@ -1,0 +1,62 @@
+# =============================================================================
+# Frogger (1997) Windows 11 Native Recomp - .gitignore
+# Strictly excludes all copyrighted retail/prototype game assets, user saves,
+# build artifacts, logs, and prebuilt third-party binary toolchains/SDKs.
+# =============================================================================
+
+# Copyrighted retail discs, OST, and prototype archives (NEVER commit)
+resources/
+*.bin
+*.cue
+*.iso
+*.img
+*.mwd
+*.vab
+*.vh
+*.vb
+*.str
+*.xa
+
+# Loose mod overrides & extracted prototype assets (keep only mods/README.md)
+mods/*
+!mods/README.md
+
+# Build outputs & CMake artifacts
+build/
+build-*/
+out/
+cmake-build-*/
+*.exe
+*.dll
+*.obj
+*.o
+*.a
+*.lib
+*.pdb
+*.ilk
+
+# Prebuilt Windows toolchain & binary SDK drops (download per README build steps)
+third_party/mingw32/
+third_party/SDL2/
+third_party/openal-soft/
+
+# User saves, runtime logs, crash dumps, and raw screenshot captures
+saves/
+*.sav
+*.sav.tmp
+*.log
+*.dmp
+screenshot/
+4p_mp_screenshot.png
+
+# Local IDE, OS, Python, and AI workspace tooling
+.vscode/
+.vs/
+.idea/
+.agents/
+specs/
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
+desktop.ini

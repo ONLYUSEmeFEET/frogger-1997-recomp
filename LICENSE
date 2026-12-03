@@ -1,0 +1,42 @@
+MIT License
+
+Copyright (c) 2026 Frogger (1997) Windows 11 Native Recomp Contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+===============================================================================
+LEGAL NOTICE & INTELLECTUAL PROPERTY DISCLAIMER
+===============================================================================
+
+The MIT License above applies ONLY to the original native Windows port,
+renderer enhancements, UI, networking, customizer, tooling, and compatibility
+glue written for this project (`src/win32/`, `qa/`, `CMakeLists.txt`, and
+original modifications).
+
+1. Frogger (1997) is the intellectual property of Konami Digital Entertainment,
+   Hasbro Interactive, and Millennium Interactive / SCE Cambridge Studio.
+   This project is an unofficial, non-commercial fan preservation and native
+   porting effort and is not affiliated with, endorsed by, or sponsored by any
+   of the rights holders.
+2. NO copyrighted game assets, disc images, audio tracks, models, textures, or
+   level files are included in this repository. Users MUST supply their own
+   legally owned PlayStation 1 disc image of Frogger (1997) (Mode2/2352 `.bin`)
+   to run the executable.
+3. Third-party libraries and upstream community projects retain their own
+   respective licenses; see `THIRD_PARTY_NOTICES.md` for full attributions.
