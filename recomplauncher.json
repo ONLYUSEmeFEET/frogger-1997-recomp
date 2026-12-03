@@ -1,0 +1,148 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Frogger (1997) Native Recomp",
+  "repo": "ONLYUSEmeFEET/frogger-1997-recomp",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Frogger (1997) PlayStation 1 disc image (.bin)",
+      "help": "Your legally owned Frogger (1997) PlayStation 1 Mode2/2352 .bin disc image (USA SLUS-00506 recommended).",
+      "role": "game",
+      "formats": [
+        { "type": "file", "extensions": ["bin"] }
+      ],
+      "check": {
+        "iso9660": "FROGPSX.MWD"
+      }
+    }
+  ],
+  "start": {
+    "program": ["frogger.exe"],
+    "args": ["--disc", "{input:game}"]
+  },
+  "config": [
+    {
+      "id": "main",
+      "format": "ini",
+      "file": [
+        { "path": "{install}/frogger.ini" }
+      ],
+      "game_path": "Paths/disc_image"
+    }
+  ],
+  "folders": {
+    "saves": [
+      { "path": "{install}/saves" }
+    ],
+    "logs": [
+      { "path": "{install}" }
+    ]
+  },
+  "exit_codes": {
+    "1": "Valid Frogger (1997) PlayStation 1 .bin disc image not found. Pick your Mode2/2352 .bin copy again on the game's page."
+  },
+  "settings": [
+    {
+      "id": "window",
+      "label": "Display Mode",
+      "help": "Borderless Fullscreen fills your monitor cleanly; Exclusive Fullscreen takes direct display control; Windowed uses the configured resolution.",
+      "choices": [
+        { "label": "Windowed", "set": { "Display/fullscreen": "0" } },
+        { "label": "Borderless Fullscreen", "set": { "Display/fullscreen": "1" } },
+        { "label": "Exclusive Fullscreen", "set": { "Display/fullscreen": "2" } }
+      ],
+      "defaults": { "Display/fullscreen": "0" }
+    },
+    {
+      "id": "aspect",
+      "label": "Aspect Ratio",
+      "help": "16:9 Hor+ expands the horizontal field of view natively; Classic 4:3 preserves original PlayStation 1 framing.",
+      "choices": [
+        { "label": "16:9 Widescreen (Hor+)", "set": { "Display/widescreen": "1" } },
+        { "label": "Classic 4:3", "set": { "Display/widescreen": "0" } }
+      ],
+      "defaults": { "Display/widescreen": "1" }
+    },
+    {
+      "id": "frame_rate",
+      "label": "Render Frame Rate",
+      "help": "Decoupled interpolation keeps authentic 1997 gameplay physics while rendering smoothly at 60, 120, or 144 FPS.",
+      "choices": [
+        { "label": "Native (30/25 FPS)", "set": { "Gameplay/interpolate_frames": "0", "Gameplay/target_render_fps": "30" } },
+        { "label": "60 FPS (Interpolated)", "set": { "Gameplay/interpolate_frames": "1", "Gameplay/target_render_fps": "60" } },
+        { "label": "120 FPS (Interpolated)", "set": { "Gameplay/interpolate_frames": "1", "Gameplay/target_render_fps": "120" } },
+        { "label": "144 FPS (Interpolated)", "set": { "Gameplay/interpolate_frames": "1", "Gameplay/target_render_fps": "144" } }
+      ],
+      "defaults": { "Gameplay/interpolate_frames": "1", "Gameplay/target_render_fps": "60" }
+    },
+    {
+      "id": "logic_hz",
+      "label": "Logic Tick Rate",
+      "help": "30 Hz matches the North American NTSC PlayStation 1 release; 25 Hz matches PAL PlayStation 1 and 1997 PC timing.",
+      "choices": [
+        { "label": "30 Hz (NTSC PS1)", "set": { "Gameplay/logic_hz": "30" } },
+        { "label": "25 Hz (PAL / PC)", "set": { "Gameplay/logic_hz": "25" } }
+      ],
+      "defaults": { "Gameplay/logic_hz": "30" }
+    },
+    {
+      "id": "filtering",
+      "label": "Texture Filtering",
+      "help": "Sharp PS1 keeps crisp nearest-neighbor retro pixels; Bilinear smooths textures at HD resolutions.",
+      "choices": [
+        { "label": "Bilinear", "set": { "Display/bilinear_filter": "1" } },
+        { "label": "Sharp PS1", "set": { "Display/bilinear_filter": "0" } }
+      ],
+      "defaults": { "Display/bilinear_filter": "1" }
+    },
+    {
+      "id": "retro_center_camera",
+      "label": "Retro Center Camera",
+      "help": "When enabled and zoomed out, locks Retro (Original) stages to a centered full-board arcade view instead of following Frogger.",
+      "choices": [
+        { "label": "Off (Follow Frogger)", "set": { "Display/retro_center_camera": "0" } },
+        { "label": "On (Center Board)", "set": { "Display/retro_center_camera": "1" } }
+      ],
+      "defaults": { "Display/retro_center_camera": "0" }
+    },
+    {
+      "id": "content_mode",
+      "label": "Content Mode",
+      "help": "Vanilla plays the authentic 1997 retail progression; Restored adds Single-Player bonus arena conversions, Caves firefly light fix, and unused completion music.",
+      "choices": [
+        { "label": "Vanilla (Retail 1997)", "set": { "Gameplay/content_mode": "0" } },
+        { "label": "Restored Content", "set": { "Gameplay/content_mode": "1" } }
+      ],
+      "defaults": { "Gameplay/content_mode": "0" }
+    },
+    {
+      "id": "graphics_fx",
+      "label": "HD Graphics Enhancements",
+      "help": "Opt-in OpenGL 3.3 MSAA 4x, planar water reflections, dynamic lights, bloom, and soft shadows.",
+      "choices": [
+        { "label": "Classic PS1 (Off)", "set": { "Graphics/msaa_samples": "0", "Graphics/water_reflections": "0", "Graphics/dynamic_lights": "0", "Graphics/bloom": "0", "Graphics/soft_shadows": "0" } },
+        { "label": "Enhanced HD (All On)", "set": { "Graphics/msaa_samples": "4", "Graphics/water_reflections": "1", "Graphics/dynamic_lights": "1", "Graphics/bloom": "1", "Graphics/soft_shadows": "1" } }
+      ],
+      "defaults": { "Graphics/msaa_samples": "0", "Graphics/water_reflections": "0", "Graphics/dynamic_lights": "0", "Graphics/bloom": "0", "Graphics/soft_shadows": "0" }
+    },
+    {
+      "id": "vsync",
+      "label": "VSync",
+      "help": "Synchronizes frame presentation to your monitor refresh rate to prevent screen tearing.",
+      "choices": [
+        { "label": "On", "set": { "Display/vsync": "1" } },
+        { "label": "Off", "set": { "Display/vsync": "0" } }
+      ],
+      "defaults": { "Display/vsync": "1" }
+    }
+  ],
+  "actions": [
+    {
+      "id": "saves",
+      "label": "Saves",
+      "help": "Your Frogger (1997) save file (saves/frogger.sav).",
+      "open": "saves"
+    }
+  ]
+}

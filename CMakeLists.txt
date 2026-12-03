@@ -253,4 +253,7 @@ add_custom_command(TARGET frogger POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${OPENAL_ROOT}/bin/Win32/soft_oal.dll"
         "$<TARGET_FILE_DIR:frogger>/OpenAL32.dll"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_SOURCE_DIR}/recomplauncher.json"
+        "$<TARGET_FILE_DIR:frogger>/recomplauncher.json"
 )

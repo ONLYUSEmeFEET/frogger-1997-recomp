@@ -13,6 +13,10 @@ High-FPS Interpolation • True 16:9 Widescreen • 4-Player Local & TCP/IP Netw
 
 <br>
 
+<a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+
+<br>
+
 ![Frogger (1997) Native Recomp – Retro Stage 1 HD](docs/screenshots/retro_stage1_hd.png)
 
 </div>
