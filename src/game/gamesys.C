@@ -1921,10 +1921,16 @@ static MR_VOID Win32InterpLerpOrthoMat(MR_SHORT dst[3][3], const MR_SHORT prev[3
 	if (len1 < 1.0) return;
 	r1[0] /= len1; r1[1] /= len1; r1[2] /= len1;
 
-	/* r2 = r0 x r1 (preserves right-handed PS1 basis) */
+	/* r2 = r0 x r1 (preserve handedness of curr so mirrored/left-handed platforms never invert) */
 	r2[0] = r0[1]*r1[2] - r0[2]*r1[1];
 	r2[1] = r0[2]*r1[0] - r0[0]*r1[2];
 	r2[2] = r0[0]*r1[1] - r0[1]*r1[0];
+	if (r2[0]*(double)curr[2][0] + r2[1]*(double)curr[2][1] + r2[2]*(double)curr[2][2] < 0.0)
+		{
+		r2[0] = -r2[0];
+		r2[1] = -r2[1];
+		r2[2] = -r2[2];
+		}
 
 	for (c = 0; c < 3; c++)
 		{
