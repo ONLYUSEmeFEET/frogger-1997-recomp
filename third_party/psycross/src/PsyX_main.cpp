@@ -1214,10 +1214,12 @@ void PsyX_Shutdown()
 		SDL_DestroyMutex(g_intrMutex);
 	}
 
+	// Clean up OpenGL resources BEFORE destroying the window/context
+	GR_Shutdown();
+
 	SDL_DestroyWindow(g_window);
 	g_window = NULL;
 
-	GR_Shutdown();
 	SDL_QuitSubSystem(SDL_INIT_GAMECONTROLLER);
 
 	SDL_Quit();

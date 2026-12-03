@@ -2201,15 +2201,12 @@ MR_VOID	MainOptionsUpdate(MR_VOID)
 #ifdef FROGGER_WIN32_PORT
 			// QUIT (Exit to Desktop)
 			case 3:
-				if (Game_flags & GAME_FLAG_DEMO_RUNNING)
-					{
-					GameEnd(FALSE);
-					Game_flags &= ~GAME_FLAG_DEMO_RUNNING;
-					MRUnloadResource(Demo_level_table[Num_demo_levels_seen][1]);
-					}
+				{
+				extern void FroggerWin32_RequestCleanExit(void);
 				ShutdownOptionsMusic();
 				StopLoadingSfxLoop();
-				Option_page_request = OPTIONS_PAGE_EXIT;
+				FroggerWin32_RequestCleanExit();
+				}
 				break;
 #endif
 			}

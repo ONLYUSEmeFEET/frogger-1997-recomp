@@ -150,6 +150,14 @@ static void frogger_atexit_cleanup(void) {
     }
 }
 
+static void save_persisted_config_if_allowed(void);
+
+void FroggerWin32_RequestCleanExit(void) {
+    save_persisted_config_if_allowed();
+    frogger_atexit_cleanup();
+    exit(0);
+}
+
 uint32_t* FroggerWin32_GetHeapBase(void) {
     if (!s_frogger_heap) {
         s_frogger_heap = (uint8_t*)calloc(1, FROGGER_HEAP_BYTES + 4096);

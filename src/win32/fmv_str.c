@@ -898,18 +898,22 @@ int FroggerFMV_PlayStream(const char* filename, int expected_w, int expected_h, 
     free(pcm);
 
     /* Save OpenGL state so PsyCross resumes seamlessly */
-    GLint prev_prog = 0, prev_vao = 0, prev_tex = 0, prev_active_tex = 0;
-    GLint prev_fbo = 0, prev_vp[4] = { 0 }, prev_unpack = 4;
+    GLint prev_prog = 0, prev_vao = 0, prev_vbo = 0, prev_ebo = 0;
+    GLint prev_tex = 0, prev_active_tex = 0;
+    GLint prev_fbo = 0, prev_read_fbo = 0, prev_vp[4] = { 0 }, prev_unpack = 4;
     GLboolean prev_scissor = glIsEnabled(GL_SCISSOR_TEST);
     GLboolean prev_depth   = glIsEnabled(GL_DEPTH_TEST);
     GLboolean prev_cull    = glIsEnabled(GL_CULL_FACE);
     GLboolean prev_blend   = glIsEnabled(GL_BLEND);
     glGetIntegerv(GL_CURRENT_PROGRAM, &prev_prog);
     glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prev_vao);
+    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prev_vbo);
+    glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &prev_ebo);
     glGetIntegerv(GL_ACTIVE_TEXTURE, &prev_active_tex);
     glActiveTexture(GL_TEXTURE0);
     glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex);
-    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fbo);
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prev_fbo);
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prev_read_fbo);
     glGetIntegerv(GL_VIEWPORT, prev_vp);
     glGetIntegerv(GL_UNPACK_ALIGNMENT, &prev_unpack);
 
@@ -1036,15 +1040,24 @@ int FroggerFMV_PlayStream(const char* filename, int expected_w, int expected_h, 
     }
 
     if (gl_ok) {
+        /* Unbind our objects before deleting so driver state stays clean */
+        glUseProgram(0);
+        glBindVertexArray(0);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, 0);
         fmv_gl_destroy(&glp);
     }
 
     /* Restore OpenGL state cleanly for PsyCross */
-    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fbo);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)prev_fbo);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)prev_read_fbo);
     glViewport(prev_vp[0], prev_vp[1], prev_vp[2], prev_vp[3]);
     glPixelStorei(GL_UNPACK_ALIGNMENT, prev_unpack);
     glUseProgram((GLuint)prev_prog);
     glBindVertexArray((GLuint)prev_vao);
+    glBindBuffer(GL_ARRAY_BUFFER, (GLuint)prev_vbo);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, (GLuint)prev_ebo);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, (GLuint)prev_tex);
     glActiveTexture((GLenum)prev_active_tex);
@@ -1054,7 +1067,8 @@ int FroggerFMV_PlayStream(const char* filename, int expected_w, int expected_h, 
     if (prev_blend)   glEnable(GL_BLEND);        else glDisable(GL_BLEND);
 
     if (quit_app) {
-        exit(0);
+        extern void FroggerWin32_RequestCleanExit(void);
+        FroggerWin32_RequestCleanExit();
     }
 
     return skipped ? 1 : 0;
