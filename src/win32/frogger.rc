@@ -1,2 +1,36 @@
+#include <winver.h>
+
 /* Authentic 1997 Frogger PC icon resource */
 101 ICON "frogger.ico"
+
+/* Standard asInvoker UAC & Windows 10/11 compatibility manifest */
+1 RT_MANIFEST "frogger.manifest"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION     1,0,0,0
+ PRODUCTVERSION  1,0,0,0
+ FILEFLAGSMASK   VS_FFI_FILEFLAGSMASK
+ FILEFLAGS       0x0L
+ FILEOS          VOS_NT_WINDOWS32
+ FILETYPE        VFT_APP
+ FILESUBTYPE     VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName",      "Frogger (1997) Native Recomp Contributors"
+            VALUE "FileDescription",  "Frogger (1997) Windows 11 Native Recomp"
+            VALUE "FileVersion",      "1.0.0.0"
+            VALUE "InternalName",     "frogger"
+            VALUE "LegalCopyright",   "MIT License (Port Code); Original Game (c) Konami / Hasbro / Millennium Interactive"
+            VALUE "OriginalFilename", "frogger.exe"
+            VALUE "ProductName",      "Frogger (1997) Native Recomp"
+            VALUE "ProductVersion",   "1.0.0.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

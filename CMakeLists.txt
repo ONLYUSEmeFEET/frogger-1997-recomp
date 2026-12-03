@@ -5,8 +5,10 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 14)
 
 set(THIRD_PARTY_DIR "${CMAKE_SOURCE_DIR}/third_party")
-set(SDL2_ROOT       "${THIRD_PARTY_DIR}/SDL2/i686-w64-mingw32")
-set(OPENAL_ROOT     "${THIRD_PARTY_DIR}/openal-soft")
+set(SDL2_ROOT       "${THIRD_PARTY_DIR}/SDL2/i686-w64-mingw32" CACHE PATH "SDL2 MinGW32 prefix")
+set(OPENAL_ROOT     "${THIRD_PARTY_DIR}/openal-soft" CACHE PATH "OpenAL Soft root")
+set(OPENAL_LIB      "${OPENAL_ROOT}/libs/Win32/libOpenAL32.dll.a" CACHE FILEPATH "OpenAL import library")
+set(OPENAL_DLL      "${OPENAL_ROOT}/bin/Win32/soft_oal.dll" CACHE FILEPATH "OpenAL runtime DLL")
 set(PSYCROSS_ROOT   "${THIRD_PARTY_DIR}/psycross")
 
 # --- 1. PsyCross static library ---
@@ -44,7 +46,7 @@ target_compile_options(psycross PRIVATE
 
 target_link_libraries(psycross PUBLIC
     "${SDL2_ROOT}/lib/libSDL2.dll.a"
-    "${OPENAL_ROOT}/libs/Win32/libOpenAL32.dll.a"
+    "${OPENAL_LIB}"
     opengl32
     winmm
     gdi32
@@ -243,15 +245,15 @@ target_compile_options(frogger PRIVATE
 )
 
 target_link_libraries(frogger PRIVATE psycross ws2_32 comdlg32 m)
-target_link_options(frogger PRIVATE -static-libgcc -static-libstdc++ -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic)
+target_link_options(frogger PRIVATE -static-libgcc -static-libstdc++ -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic $<$<CONFIG:Release>:-s>)
 
-# Copy runtime DLLs next to frogger.exe automatically
+# Copy runtime DLLs & RecompLauncher manifest next to frogger.exe automatically
 add_custom_command(TARGET frogger POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${SDL2_ROOT}/bin/SDL2.dll"
         "$<TARGET_FILE_DIR:frogger>/SDL2.dll"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${OPENAL_ROOT}/bin/Win32/soft_oal.dll"
+        "${OPENAL_DLL}"
         "$<TARGET_FILE_DIR:frogger>/OpenAL32.dll"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${CMAKE_SOURCE_DIR}/recomplauncher.json"

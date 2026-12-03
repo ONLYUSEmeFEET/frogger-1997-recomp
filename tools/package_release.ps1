@@ -34,6 +34,16 @@ foreach ($item in $required) {
     Copy-Item -Force $srcPath (Join-Path $stage $item.Dst)
 }
 
+# Strip debug symbols from the staged release executable for a cleaner, smaller PE binary
+$stripExe = Join-Path $root "third_party\mingw32\bin\strip.exe"
+if (-not (Test-Path $stripExe)) {
+    $stripCmd = Get-Command strip.exe -ErrorAction SilentlyContinue
+    if ($stripCmd) { $stripExe = $stripCmd.Source } else { $stripExe = $null }
+}
+if ($stripExe) {
+    & $stripExe --strip-all (Join-Path $stage "frogger.exe")
+}
+
 # Write clean factory-default frogger.ini (Vanilla content_mode = 0, PGXP = 0, Retro Center Camera = 0)
 $cleanIni = @"
 # Frogger (1997) Windows 11 Native Recomp Configuration
