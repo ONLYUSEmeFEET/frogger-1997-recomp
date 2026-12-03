@@ -191,6 +191,7 @@ set(FROGGER_WIN32_SRCS
     src/win32/psyq_compat.c
     src/win32/input_remap.c
     src/win32/ui_overlay.c
+    src/win32/arcade_mode.c
     src/win32/controls_ui.c
     src/win32/menu_pages.c
     src/win32/net_tcp.c

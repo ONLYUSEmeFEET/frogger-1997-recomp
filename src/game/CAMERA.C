@@ -682,69 +682,109 @@ MR_VOID	UpdateCamera(CAMERA*	camera)
 				extern float   FroggerWin32_GetCameraScale(void);
 				extern int     FroggerWin32_IsWidescreen(void);
 				extern int     FroggerWin32_IsRetroCenterCamera(void);
+				extern int     FroggerArcade_IsActive(void);
+				extern int     FroggerArcade_GetCameraBounds(int* out_cx, int* out_cz, int* out_hx, int* out_hz);
 				extern void    PsyX_GetScreenSize(int* screenWidth, int* screenHeight);
 				extern int     FroggerNet_IsActive(void);
 				extern MR_LONG Grid_base_x, Grid_base_z, Grid_xnum, Grid_znum, Grid_xlen, Grid_zlen;
-				float cs = FroggerNet_IsActive() ? 1.0f : FroggerWin32_GetCameraScale();
-				if (cs != 1.0f)
-					{
-					/* Scale along the retail (source - target) sightline so levels with a
-					 * non-zero target_ofs (e.g. SWP1 flume) keep their exact pitch/yaw and
-					 * never pass through a vertical gimbal-lock singularity when zoomed out. */
-					source_ofs.vx = target_ofs.vx + (MR_LONG)((float)(source_ofs.vx - target_ofs.vx) * cs);
-					source_ofs.vy = target_ofs.vy + (MR_LONG)((float)(source_ofs.vy - target_ofs.vy) * cs);
-					source_ofs.vz = target_ofs.vz + (MR_LONG)((float)(source_ofs.vz - target_ofs.vz) * cs);
-					}
-				/* Opt-in Retro (THEME_ORG) arcade full-stage framing: when enabled and zoomed out
-				 * beyond retail 1.00x, clamp camera tracking inside the playable board and lock to
-				 * the stage center once the full arcade playfield fits on screen. */
-				if (FroggerWin32_IsRetroCenterCamera() &&
-				    Game_map_theme == THEME_ORG &&
-				    !FroggerNet_IsActive() &&
-				    Game_total_viewports == 1 &&
-				    cs > 1.05f &&
-				    Grid_xnum > 0 && Grid_znum > 0 && Game_perspective > 0)
+
+				if (FroggerArcade_IsActive() && Game_perspective > 0)
 					{
 					int sw = 1280, sh = 720;
+					int acx = 0, acz = 0, ahx = 1792, ahz = 1664;
 					PsyX_GetScreenSize(&sw, &sh);
-					float aspect = (sh > 0 && FroggerWin32_IsWidescreen()) ? ((float)sw / (float)sh) : (4.0f / 3.0f);
-					MR_LONG board_hx = (Grid_xlen * Grid_xnum) >> 1;
-					MR_LONG board_hz = (Grid_zlen * Grid_znum) >> 1;
-					MR_LONG board_cx = Grid_base_x + board_hx;
-					MR_LONG board_cz = Grid_base_z + board_hz;
-					MR_LONG cam_h    = (source_ofs.vy < 0) ? -source_ofs.vy : source_ofs.vy;
-					MR_LONG vis_hz   = (cam_h * 112) / Game_perspective;
-					MR_LONG vis_hx   = (MR_LONG)((float)vis_hz * aspect);
-
-					MR_LONG max_dx = board_hx - vis_hx;
-					if (max_dx <= 0)
-						dest_x = board_cx;
-					else if (dest_x < board_cx - max_dx)
-						dest_x = board_cx - max_dx;
-					else if (dest_x > board_cx + max_dx)
-						dest_x = board_cx + max_dx;
-
-					MR_LONG max_dz = board_hz - vis_hz;
-					if (max_dz <= 0)
+					float aspect = (sw > 0 && sh > 0 && FroggerWin32_IsWidescreen()) ? ((float)sw / (float)sh) : (4.0f / 3.0f);
+					if (aspect < 0.5f) aspect = 0.5f;
+					if (aspect > 4.0f) aspect = 4.0f;
+					if (!FroggerArcade_GetCameraBounds(&acx, &acz, &ahx, &ahz))
 						{
-						MR_SVEC tilt_in = { 0, 0, -180, 0 };
-						MR_VEC  tilt_rot;
-						dest_z = board_cz;
-						/* Full Retro arcade board fits vertically: center cleanly overhead with
-						 * gentle rotated 3D tilt (stays aligned even under Q/E 90-deg twists). */
-						gte_SetRotMatrix(matrix_ptr);
-						MRApplyRotMatrix(&tilt_in, &tilt_rot);
-						source_ofs.vx = tilt_rot.vx;
-						source_ofs.vz = tilt_rot.vz;
-						target_ofs.vx = 0;
-						target_ofs.vz = 0;
+						ahx = (Grid_xlen * Grid_xnum) >> 1;
+						ahz = (Grid_zlen * Grid_znum) >> 1;
+						acx = Grid_base_x + ahx;
+						acz = Grid_base_z + ahz;
 						}
-					else
+					MR_LONG req_hz = (MR_LONG)(((long long)ahz * (long long)Game_perspective) / 86LL);
+					MR_LONG req_hx = (MR_LONG)(((float)ahx / aspect) * ((float)Game_perspective / 94.0f));
+					MR_LONG cam_h  = (req_hz > req_hx) ? req_hz : req_hx;
+					if (cam_h < 1800) cam_h = 1800;
+					if (cam_h > 6400) cam_h = 6400;
+
+					dest_x = acx;
+					dest_y = 0;
+					dest_z = acz;
+					camera->ca_current.vx = dest_x;
+					camera->ca_current.vy = 0;
+					camera->ca_current.vz = dest_z;
+					target_ofs.vx = 0;
+					target_ofs.vy = 0;
+					target_ofs.vz = 0;
+					source_ofs.vx = 0;
+					source_ofs.vy = -cam_h;
+					source_ofs.vz = -(cam_h * 34) / 100; /* Centipede-3D style elevated perspective tilt */
+					}
+				else
+					{
+					float cs = FroggerNet_IsActive() ? 1.0f : FroggerWin32_GetCameraScale();
+					if (cs != 1.0f)
 						{
-						if (dest_z < board_cz - max_dz)
-							dest_z = board_cz - max_dz;
-						else if (dest_z > board_cz + max_dz)
-							dest_z = board_cz + max_dz;
+						/* Scale along the retail (source - target) sightline so levels with a
+						 * non-zero target_ofs (e.g. SWP1 flume) keep their exact pitch/yaw and
+						 * never pass through a vertical gimbal-lock singularity when zoomed out. */
+						source_ofs.vx = target_ofs.vx + (MR_LONG)((float)(source_ofs.vx - target_ofs.vx) * cs);
+						source_ofs.vy = target_ofs.vy + (MR_LONG)((float)(source_ofs.vy - target_ofs.vy) * cs);
+						source_ofs.vz = target_ofs.vz + (MR_LONG)((float)(source_ofs.vz - target_ofs.vz) * cs);
+						}
+					/* Opt-in Retro (THEME_ORG) arcade full-stage framing: when enabled and zoomed out
+					 * beyond retail 1.00x, clamp camera tracking inside the playable board and lock to
+					 * the stage center once the full arcade playfield fits on screen. */
+					if (FroggerWin32_IsRetroCenterCamera() &&
+					    Game_map_theme == THEME_ORG &&
+					    !FroggerNet_IsActive() &&
+					    Game_total_viewports == 1 &&
+					    cs > 1.05f &&
+					    Grid_xnum > 0 && Grid_znum > 0 && Game_perspective > 0)
+						{
+						int sw = 1280, sh = 720;
+						PsyX_GetScreenSize(&sw, &sh);
+						float aspect = (sh > 0 && FroggerWin32_IsWidescreen()) ? ((float)sw / (float)sh) : (4.0f / 3.0f);
+						MR_LONG board_hx = (Grid_xlen * Grid_xnum) >> 1;
+						MR_LONG board_hz = (Grid_zlen * Grid_znum) >> 1;
+						MR_LONG board_cx = Grid_base_x + board_hx;
+						MR_LONG board_cz = Grid_base_z + board_hz;
+						MR_LONG cam_h    = (source_ofs.vy < 0) ? -source_ofs.vy : source_ofs.vy;
+						MR_LONG vis_hz   = (cam_h * 112) / Game_perspective;
+						MR_LONG vis_hx   = (MR_LONG)((float)vis_hz * aspect);
+
+						MR_LONG max_dx = board_hx - vis_hx;
+						if (max_dx <= 0)
+							dest_x = board_cx;
+						else if (dest_x < board_cx - max_dx)
+							dest_x = board_cx - max_dx;
+						else if (dest_x > board_cx + max_dx)
+							dest_x = board_cx + max_dx;
+
+						MR_LONG max_dz = board_hz - vis_hz;
+						if (max_dz <= 0)
+							{
+							MR_SVEC tilt_in = { 0, 0, -180, 0 };
+							MR_VEC  tilt_rot;
+							dest_z = board_cz;
+							/* Full Retro arcade board fits vertically: center cleanly overhead with
+							 * gentle rotated 3D tilt (stays aligned even under Q/E 90-deg twists). */
+							gte_SetRotMatrix(matrix_ptr);
+							MRApplyRotMatrix(&tilt_in, &tilt_rot);
+							source_ofs.vx = tilt_rot.vx;
+							source_ofs.vz = tilt_rot.vz;
+							target_ofs.vx = 0;
+							target_ofs.vz = 0;
+							}
+						else
+							{
+							if (dest_z < board_cz - max_dz)
+								dest_z = board_cz - max_dz;
+							else if (dest_z > board_cz + max_dz)
+								dest_z = board_cz + max_dz;
+							}
 						}
 					}
 			}

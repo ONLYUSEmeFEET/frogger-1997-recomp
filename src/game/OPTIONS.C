@@ -611,10 +611,17 @@ MR_VOID SetupOptionTextSprites(MR_VOID)
 	MR_TEXTURE*		texture;
 
 	// Setup basic text graphics
+#ifdef FROGGER_WIN32_PORT
+	Sel_level_title = MRCreate2DSprite(0, 0, Option_viewport_ptr, Options_text_textures[OPTION_TEXT_START][Game_language], NULL);
+	MakeSpriteInvisible(Sel_level_title);
+	Sel_loading_sprite_ptr = MRCreate2DSprite(0, 0, Option_viewport_ptr, Options_text_textures[OPTION_TEXT_RACE][Game_language], NULL);
+	MakeSpriteInvisible(Sel_loading_sprite_ptr);
+#else
 	Sel_level_title = MRCreate2DSprite(0, 0, Option_viewport_ptr, &im_opt_start, NULL);
 	MakeSpriteInvisible(Sel_level_title);
 	Sel_loading_sprite_ptr = MRCreate2DSprite(0, 0, Option_viewport_ptr, &im_opt_race, NULL);
 	MakeSpriteInvisible(Sel_loading_sprite_ptr);
+#endif
 	
 	// Create hud checkpoint graphics
 	y	= (Game_display_height>>1) - 70;
@@ -696,6 +703,12 @@ MR_VOID SetupOptionTextSprites(MR_VOID)
 	texture = Options_text_textures[OPTION_TEXT_START][Game_language];
 	Start_ptr = MRCreate2DSprite((Game_display_width - texture->te_w)>>1, Game_display_height, Option_viewport_ptr, texture, NULL);
 	MakeSpriteInvisible(Start_ptr);
+
+#ifdef FROGGER_WIN32_PORT
+	texture = Options_text_textures[OPTION_TEXT_RACE][Game_language];
+	Arcade_ptr = MRCreate2DSprite((Game_display_width - texture->te_w)>>1, (((Game_display_height & 0xffff)+16) << 16) >> 16, Option_viewport_ptr, texture, NULL);
+	MakeSpriteInvisible(Arcade_ptr);
+#endif
 
 	texture = Options_text_textures[OPTION_TEXT_RACE][Game_language];
 	Race_ptr = MRCreate2DSprite((Game_display_width - texture->te_w)>>1, (((Game_display_height & 0xffff)+16) << 16) >> 16, Option_viewport_ptr, texture, NULL);
@@ -827,6 +840,9 @@ MR_VOID KillOptionsTextSprites(MR_VOID)
 	MRKill2DSprite(Level_complete.Level_complete_press_tri);
 	MRKill2DSprite(Level_complete.Level_complete_next_level_text);
 	MRKill2DSprite(Start_ptr);
+#ifdef FROGGER_WIN32_PORT
+	MRKill2DSprite(Arcade_ptr);
+#endif
 	MRKill2DSprite(Race_ptr);
 	MRKill2DSprite(Options_ptr);
 #ifdef FROGGER_WIN32_PORT

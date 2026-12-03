@@ -7,6 +7,7 @@
 #include "input_remap.h"
 #include "controls_ui.h"
 #include "menu_pages.h"
+#include "arcade_mode.h"
 #include "net_tcp.h"
 #include "net_lobby_ui.h"
 #include "audio_xa_wav.h"
@@ -153,6 +154,7 @@ static void frogger_atexit_cleanup(void) {
 static void save_persisted_config_if_allowed(void);
 
 void FroggerWin32_RequestCleanExit(void) {
+    FroggerArcade_ShutdownSession();
     save_persisted_config_if_allowed();
     frogger_atexit_cleanup();
     exit(0);
@@ -339,12 +341,204 @@ void FroggerWin32_CommitGameplayField(GameplayCommitField field) {
         case GAME_FIELD_STARTING_LIVES: s_persisted_cfg.starting_lives = g_frogger_cfg.starting_lives; break;
         case GAME_FIELD_DIFFICULTY:     s_persisted_cfg.difficulty     = g_frogger_cfg.difficulty; break;
         case GAME_FIELD_CONTENT_MODE:   s_persisted_cfg.content_mode   = g_frogger_cfg.content_mode; break;
+        case GAME_FIELD_LANGUAGE:       s_persisted_cfg.language       = g_frogger_cfg.language; break;
         case GAME_FIELD_SKIP_FMV:       s_persisted_cfg.skip_fmv       = g_frogger_cfg.skip_fmv; break;
         case GAME_FIELD_DEBUG_OVERLAY:  s_persisted_cfg.debug_overlay  = g_frogger_cfg.debug_overlay; break;
         default:
             break;
     }
     save_persisted_config_if_allowed();
+}
+
+static int s_disc_region = FROGGER_DISC_REGION_USA;
+
+int FroggerWin32_GetDiscRegion(void) {
+    return s_disc_region;
+}
+
+const char* FroggerWin32_GetDiscRegionName(void) {
+    switch (s_disc_region) {
+        case FROGGER_DISC_REGION_PAL: return "PAL";
+        case FROGGER_DISC_REGION_JPN: return "JPN";
+        default:                      return "USA";
+    }
+}
+
+int FroggerWin32_GetConfiguredLanguage(void) {
+    int lang = g_frogger_cfg.language;
+    if (lang < 0 || lang > 4) lang = 0;
+    return lang;
+}
+
+unsigned long FroggerWin32_RemapDiscResourceId(unsigned long raw_id) {
+    if (s_disc_region != FROGGER_DISC_REGION_JPN)
+        return raw_id;
+    /* Exact inverse of JPN MWI normalization (psx-retail-jpn.cfg -> frogpsx.h):
+     * JPN adds FIXJ_VRAM (5) & OPTJ_RAM (12) and omits LS_ARN (94) & ARN_VRAM (500). */
+    if (raw_id <= 4u)   return raw_id;
+    if (raw_id == 5u || raw_id == 12u) return 0xFFFFFFFFu;
+    if (raw_id <= 11u)  return raw_id - 1u;
+    if (raw_id <= 95u)  return raw_id - 2u;
+    if (raw_id <= 500u) return raw_id - 1u;
+    if (raw_id <= 573u) return raw_id;
+    return 0xFFFFFFFFu;
+}
+
+static uint32_t mwi_u32le(const uint8_t* p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static int mwi_read_mode2_sector(FILE* f, int64_t file_size, int64_t lba, uint8_t out2048[2048]) {
+    if (lba < 0) return 0;
+    int64_t off = lba * 2352LL + 24LL;
+    if (off < 0 || off + 2048LL > file_size) return 0;
+    if (_fseeki64(f, off, SEEK_SET) != 0) return 0;
+    return fread(out2048, 1, 2048, f) == 2048;
+}
+
+static void win32_load_disc_mwi(const char* bin_path) {
+    extern unsigned char frogpsx_mwi[18368];
+    s_disc_region = FROGGER_DISC_REGION_USA;
+    if (!bin_path || !bin_path[0]) return;
+
+    FILE* f = fopen(bin_path, "rb");
+    if (!f) return;
+
+    if (_fseeki64(f, 0, SEEK_END) != 0) { fclose(f); return; }
+    int64_t file_size = _ftelli64(f);
+    if (file_size < 17LL * 2352LL) { fclose(f); return; }
+
+    uint8_t pvd[2048];
+    if (!mwi_read_mode2_sector(f, file_size, 16, pvd) || memcmp(pvd + 1, "CD001", 5) != 0) {
+        fclose(f);
+        return;
+    }
+
+    uint32_t root_lba  = mwi_u32le(pvd + 156 + 2);
+    uint32_t root_size = mwi_u32le(pvd + 156 + 10);
+    if (root_size == 0 || root_size > 65536u) root_size = 65536u;
+
+    static const struct {
+        const char* exe_name;
+        int         region;
+        uint32_t    mwi_offset;
+        const char* region_tag;
+    } k_retail_exes[] = {
+        { "SLUS_005.06", FROGGER_DISC_REGION_USA, 0x86FA0u, "USA" },
+        { "SLES_007.04", FROGGER_DISC_REGION_PAL, 0x86F30u, "PAL" },
+        { "SLPS_013.99", FROGGER_DISC_REGION_JPN, 0x833E8u, "JPN" }
+    };
+
+    int      found_idx = -1;
+    uint32_t exe_lba   = 0;
+    uint32_t exe_size  = 0;
+    uint32_t root_secs = (root_size + 2047u) / 2048u;
+    uint8_t  sec[2048];
+
+    for (uint32_t s = 0; s < root_secs && found_idx < 0; s++) {
+        if (!mwi_read_mode2_sector(f, file_size, (int64_t)root_lba + (int64_t)s, sec)) break;
+        uint32_t pos = 0;
+        while (pos < 2048u) {
+            uint8_t rl = sec[pos];
+            if (rl == 0) break;
+            if (pos + rl > 2048u || rl < 34u) break;
+            uint8_t nlen = sec[pos + 32];
+            if (pos + 33u + nlen <= 2048u && nlen >= 11u) {
+                char name[64];
+                uint8_t copy_n = (nlen < 63u) ? nlen : 63u;
+                memcpy(name, sec + pos + 33, copy_n);
+                name[copy_n] = '\0';
+                for (int k = 0; k < 3; k++) {
+                    if (_strnicmp(name, k_retail_exes[k].exe_name, 11) == 0) {
+                        found_idx = k;
+                        exe_lba   = mwi_u32le(sec + pos + 2);
+                        exe_size  = mwi_u32le(sec + pos + 10);
+                        break;
+                    }
+                }
+            }
+            if (found_idx >= 0) break;
+            pos += rl;
+        }
+    }
+
+    if (found_idx < 0) {
+        fprintf(stderr, "[FroggerWin32] Warning: No retail PSX executable found on disc; using embedded USA MWI.\n");
+        fclose(f);
+        return;
+    }
+
+    uint32_t mwi_off = k_retail_exes[found_idx].mwi_offset;
+    if ((uint64_t)exe_size < (uint64_t)mwi_off + 18368ULL) {
+        fprintf(stderr, "[FroggerWin32] Warning: %s too small (%u B) for MWI; using embedded USA MWI.\n",
+                k_retail_exes[found_idx].exe_name, exe_size);
+        fclose(f);
+        return;
+    }
+
+    uint8_t raw[18368];
+    uint32_t copied = 0;
+    while (copied < 18368u) {
+        uint32_t cur_off = mwi_off + copied;
+        int64_t  sec_idx = (int64_t)(cur_off / 2048u);
+        uint32_t in_sec  = cur_off % 2048u;
+        uint32_t chunk   = 2048u - in_sec;
+        if (chunk > 18368u - copied) chunk = 18368u - copied;
+        if (!mwi_read_mode2_sector(f, file_size, (int64_t)exe_lba + sec_idx, sec)) {
+            fprintf(stderr, "[FroggerWin32] Warning: Failed reading MWI from %s; using embedded USA MWI.\n",
+                    k_retail_exes[found_idx].exe_name);
+            fclose(f);
+            return;
+        }
+        memcpy(raw + copied, sec + in_sec, chunk);
+        copied += chunk;
+    }
+    fclose(f);
+
+    /* Validate MR_RESINFO (src/api/MR_FILE.H:83-94) entry 0 and demo slot */
+    uint32_t e0_flags  = mwi_u32le(raw + 4);
+    uint32_t e0_sector = mwi_u32le(raw + 12);
+    uint32_t e0_addr   = mwi_u32le(raw + 16);
+    uint32_t e0_depack = mwi_u32le(raw + 20);
+    uint32_t e0_fsize  = mwi_u32le(raw + 24);
+    uint32_t e0_rsize  = mwi_u32le(raw + 28);
+    int      demo_slot = (k_retail_exes[found_idx].region == FROGGER_DISC_REGION_JPN) ? 15 : 13;
+    uint32_t d_sector  = mwi_u32le(raw + demo_slot * 32 + 12);
+    uint32_t d_fsize   = mwi_u32le(raw + demo_slot * 32 + 24);
+
+    if (e0_flags != 1u || e0_sector != 1u || e0_addr != 0u || e0_depack != 0u ||
+        e0_fsize == 0u || e0_fsize >= 512u * 1024u || e0_rsize < e0_fsize ||
+        d_sector == 0u || d_fsize == 0u) {
+        fprintf(stderr, "[FroggerWin32] Warning: MWI sanity check failed for %s; using embedded USA MWI.\n",
+                k_retail_exes[found_idx].exe_name);
+        return;
+    }
+
+    if (k_retail_exes[found_idx].region == FROGGER_DISC_REGION_JPN) {
+        /* Compact out JPN-only FIXJ_VRAM (5) & OPTJ_RAM (12) -> 572 entries,
+         * then insert zeroed placeholders at USA slots 94 (LS_ARN) & 500 (ARN_VRAM). */
+        uint8_t norm[18368];
+        memset(norm, 0, sizeof(norm));
+        int src_i = 0;
+        for (int dst_i = 0; dst_i < 574; dst_i++) {
+            if (dst_i == 94 || dst_i == 500) continue;
+            while (src_i == 5 || src_i == 12) src_i++;
+            if (src_i < 574) {
+                memcpy(norm + dst_i * 32, raw + src_i * 32, 32);
+                src_i++;
+            }
+        }
+        memcpy(frogpsx_mwi, norm, 18368);
+        s_disc_region = FROGGER_DISC_REGION_JPN;
+        printf("[FroggerWin32] Loaded live MWI from %s (%s, 18368 bytes; JPN +2 VLO shift normalized)\n",
+               k_retail_exes[found_idx].exe_name, k_retail_exes[found_idx].region_tag);
+    } else {
+        memcpy(frogpsx_mwi, raw, 18368);
+        s_disc_region = k_retail_exes[found_idx].region;
+        printf("[FroggerWin32] Loaded live MWI from %s (%s, 18368 bytes)\n",
+               k_retail_exes[found_idx].exe_name, k_retail_exes[found_idx].region_tag);
+    }
+    fflush(stdout);
 }
 
 void FroggerWin32_CommitAudio(int music_vol, int sfx_vol) {
@@ -1015,7 +1209,7 @@ void FroggerWin32_EndFrame(void) {
 
     PsyX_EndScene();
     PsyX_UpdateInput();
-    UI_MousePoll((!Game_running || UI_HasActiveOverlay()) ? 1 : 0);
+    UI_MousePoll((!Game_running || UI_HasActiveOverlay() || FroggerArcade_WantsMouseCursor()) ? 1 : 0);
     if (s_qa_script[0]) {
         FroggerWin32_QAScriptStep(s_qa_script, s_frame_num + 1);
     }
@@ -1075,13 +1269,15 @@ static void on_debug_key(int nKey, char down) {
         return;
     }
 
-    if (FroggerControlsUI_IsActive() || FroggerNetLobbyUI_IsActive() || FroggerMenuUI_IsCustomizerActive()) return;
+    if (FroggerControlsUI_IsActive() || FroggerNetLobbyUI_IsActive() ||
+        FroggerMenuUI_IsCustomizerActive() || FroggerArcade_IsTextEntryActive()) return;
 
     int net_active = FroggerNet_IsActive();
+    int arcade_active = FroggerArcade_IsActive();
     char toast[128];
     if (mods & (KMOD_SHIFT | KMOD_CTRL)) {
-        if (net_active) {
-            UI_ShowToast("CHEATS DISABLED IN NETWORK MATCH", 1.8);
+        if (net_active || arcade_active) {
+            UI_ShowToast(net_active ? "CHEATS DISABLED IN NETWORK MATCH" : "CHEATS DISABLED IN ARCADE MODE", 1.8);
             return;
         }
         switch (nKey) {
@@ -1120,7 +1316,10 @@ static void on_debug_key(int nKey, char down) {
             UI_ShowToast(toast, 2.0);
             break;
         case SDL_SCANCODE_F3:
-            if (net_active) { UI_ShowToast("DISABLED IN NETWORK MATCH", 1.8); break; }
+            if (net_active || arcade_active) {
+                UI_ShowToast(net_active ? "DISABLED IN NETWORK MATCH" : "CHEATS DISABLED IN ARCADE MODE", 1.8);
+                break;
+            }
             Cheat_time_toggle = Cheat_time_toggle ? 0 : 0xFFFFFFFFu;
             Cheat_collision_toggle = Cheat_collision_toggle ? 0 : 0xFFFFFFFFu;
             printf("[Frogger] Debug Cheats (Timer Freeze + No-Collision): %s\n",
@@ -1152,7 +1351,10 @@ static void on_debug_key(int nKey, char down) {
             UI_ShowToast(toast, 2.0);
             break;
         case SDL_SCANCODE_F6: {
-            if (net_active) { UI_ShowToast("CAMERA ZOOM LOCKED IN NETWORK MATCH", 1.8); break; }
+            if (net_active || arcade_active) {
+                UI_ShowToast(net_active ? "CAMERA ZOOM LOCKED IN NETWORK MATCH" : "CAMERA LOCKED IN ARCADE MODE", 1.8);
+                break;
+            }
             float step = (g_frogger_cfg.camera_distance_scale > 1.801f) ? 0.10f : 0.05f;
             g_frogger_cfg.camera_distance_scale -= step;
             if (g_frogger_cfg.camera_distance_scale < 0.80f) g_frogger_cfg.camera_distance_scale = 0.80f;
@@ -1164,7 +1366,10 @@ static void on_debug_key(int nKey, char down) {
             break;
         }
         case SDL_SCANCODE_F7: {
-            if (net_active) { UI_ShowToast("CAMERA ZOOM LOCKED IN NETWORK MATCH", 1.8); break; }
+            if (net_active || arcade_active) {
+                UI_ShowToast(net_active ? "CAMERA ZOOM LOCKED IN NETWORK MATCH" : "CAMERA LOCKED IN ARCADE MODE", 1.8);
+                break;
+            }
             float cur = g_frogger_cfg.camera_distance_scale;
             if (cur < 3.50f) {
                 float step = (cur >= 1.799f) ? 0.10f : 0.05f;
@@ -1352,6 +1557,11 @@ int main(int argc, char** argv) {
             g_frogger_cfg.debug_overlay = 1;
         } else if (strcmp(argv[i], "--level-select") == 0) {
             g_frogger_cfg.boot_map_id = -2;
+        } else if (strcmp(argv[i], "--boot-arcade") == 0) {
+            FroggerArcade_SetBootFlag(1);
+        } else if (strcmp(argv[i], "--boot-arcade-stage") == 0 && i + 1 < argc) {
+            FroggerArcade_SetBootFlag(1);
+            FroggerArcade_SetBootStage(atoi(argv[++i]));
         } else if (strcmp(argv[i], "--verify-frames") == 0 && i + 1 < argc) {
             s_verify_frames = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--interp") == 0 && i + 1 < argc) {
@@ -1647,6 +1857,7 @@ int main(int argc, char** argv) {
     printf("Disc: %s\n", g_frogger_cfg.disc_image);
     fflush(stdout);
 
+    win32_load_disc_mwi(g_frogger_cfg.disc_image);
     PsyX_CDFS_Init(g_frogger_cfg.disc_image, 1, 2352);
     PsyX_Initialise("Frogger (1997) - Windows 11 Native",
                     g_frogger_cfg.window_width,

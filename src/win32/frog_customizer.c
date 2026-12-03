@@ -2871,7 +2871,41 @@ void FrogCustom_RenderPreview3D(const FroggerFrogCustomCfg* cfg,
     }
 }
 
+static MR_MOF*         s_arcade_cyan_mof = NULL;
+static MR_ANIM_HEADER* s_arcade_cyan_hdr = NULL;
+
+void FrogCustom_DestroyCyanFrogAnimHeader(void) {
+    if (s_arcade_cyan_hdr) { free(s_arcade_cyan_hdr); s_arcade_cyan_hdr = NULL; }
+    if (s_arcade_cyan_mof) { free(s_arcade_cyan_mof); s_arcade_cyan_mof = NULL; }
+}
+
+void* FrogCustom_CreateCyanFrogAnimHeader(void) {
+    FrogCustom_DestroyCyanFrogAnimHeader();
+    MR_ANIM_HEADER* base_anim = (MR_ANIM_HEADER*)Model_MOF_ptrs[MODEL_MOF_FROG_CONSTRUCTION_0];
+    if (!base_anim || !base_anim->ah_static_files || !base_anim->ah_static_files[0])
+        return NULL;
+    MR_MOF* cloned = clone_resolved_mof(base_anim->ah_static_files[0]);
+    MR_ANIM_HEADER* hdr = (MR_ANIM_HEADER*)calloc(1, sizeof(MR_ANIM_HEADER));
+    if (!cloned || !hdr) {
+        free(cloned);
+        free(hdr);
+        return NULL;
+    }
+    recolor_mof_skin(cloned,
+                     k_mp_frog_rgb[FROG_MODEL_MP_4][0],
+                     k_mp_frog_rgb[FROG_MODEL_MP_4][1],
+                     k_mp_frog_rgb[FROG_MODEL_MP_4][2],
+                     NULL, 0, 0);
+    *hdr = *base_anim;
+    hdr->ah_no_of_static_files = 1;
+    s_arcade_cyan_mof = cloned;
+    hdr->ah_static_files = &s_arcade_cyan_mof;
+    s_arcade_cyan_hdr = hdr;
+    return (void*)hdr;
+}
+
 void FrogCustom_Shutdown(void) {
+    FrogCustom_DestroyCyanFrogAnimHeader();
     FrogCustom_ReleaseLivePlayerModels();
     if (s_preview_mof) { free(s_preview_mof); s_preview_mof = NULL; }
     for (int i = 0; i < FROG_CUSTOM_NUM_BUILTINS; i++) {

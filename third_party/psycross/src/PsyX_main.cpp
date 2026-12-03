@@ -1214,6 +1214,10 @@ void PsyX_Shutdown()
 		SDL_DestroyMutex(g_intrMutex);
 	}
 
+	// Clean up OpenAL context & device BEFORE process exit so OpenAL Soft's
+	// mixer/event thread joins cleanly instead of hitting EBUSY on DLL unload.
+	SpuQuit();
+
 	// Clean up OpenGL resources BEFORE destroying the window/context
 	GR_Shutdown();
 

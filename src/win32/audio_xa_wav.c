@@ -325,6 +325,26 @@ static ALuint load_xa_from_disc_to_al(int file_id, int channel) {
 
     ALuint albuf = 0;
     if (written_samples > 0 && got_header) {
+        int ch = is_stereo ? 2 : 1;
+        size_t total_frames = written_samples / (size_t)ch;
+        /* Trim long PS1 XA interleave trailing silence (up to 22s) down to a crisp 0.35s breath */
+        size_t last_audible = 0;
+        for (size_t fi = total_frames; fi > 0; fi--) {
+            size_t base = (fi - 1) * (size_t)ch;
+            int audible = 0;
+            for (int c = 0; c < ch; c++) {
+                int v = pcm[base + (size_t)c];
+                if (v > 64 || v < -64) { audible = 1; break; }
+            }
+            if (audible) { last_audible = fi; break; }
+        }
+        if (last_audible > 0) {
+            size_t tail_frames = (size_t)((sample_rate * 35) / 100);
+            size_t trimmed_frames = last_audible + tail_frames;
+            if (trimmed_frames < total_frames) {
+                written_samples = trimmed_frames * (size_t)ch;
+            }
+        }
         alGenBuffers(1, &albuf);
         alBufferData(albuf,
                      is_stereo ? AL_FORMAT_STEREO16 : AL_FORMAT_MONO16,
@@ -406,8 +426,31 @@ static ALuint load_wav_to_al(const char* path) {
 
     ALuint albuf = 0;
     if (fmt && pcm_ptr && pcm_size > 0 && sample_rate > 0) {
+        uint32_t upload_size = pcm_size;
+        if (bps == 16 && (channels == 1 || channels == 2)) {
+            const int16_t* s16 = (const int16_t*)pcm_ptr;
+            size_t frame_bytes = (size_t)channels * 2u;
+            size_t total_frames = pcm_size / frame_bytes;
+            size_t last_audible = 0;
+            for (size_t fi = total_frames; fi > 0; fi--) {
+                size_t base = (fi - 1) * (size_t)channels;
+                int audible = 0;
+                for (int c = 0; c < (int)channels; c++) {
+                    int v = s16[base + (size_t)c];
+                    if (v > 64 || v < -64) { audible = 1; break; }
+                }
+                if (audible) { last_audible = fi; break; }
+            }
+            if (last_audible > 0) {
+                size_t tail_frames = (size_t)((sample_rate * 35u) / 100u);
+                size_t trimmed_frames = last_audible + tail_frames;
+                if (trimmed_frames < total_frames) {
+                    upload_size = (uint32_t)(trimmed_frames * frame_bytes);
+                }
+            }
+        }
         alGenBuffers(1, &albuf);
-        alBufferData(albuf, fmt, pcm_ptr, (ALsizei)pcm_size, (ALsizei)sample_rate);
+        alBufferData(albuf, fmt, pcm_ptr, (ALsizei)upload_size, (ALsizei)sample_rate);
     }
     free(buf);
     return albuf;

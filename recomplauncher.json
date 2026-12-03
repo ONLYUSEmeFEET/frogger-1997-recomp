@@ -70,6 +70,7 @@
         "Gameplay/starting_lives": "3",
         "Gameplay/difficulty": "1",
         "Gameplay/content_mode": "0",
+        "Gameplay/language": "0",
         "Gameplay/skip_fmv": "1",
         "Paths/pc_disc_image": "",
         "Paths/ost_dir": "",

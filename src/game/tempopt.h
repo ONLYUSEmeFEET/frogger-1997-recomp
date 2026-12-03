@@ -29,7 +29,7 @@
 #endif
 
 #ifdef FROGGER_WIN32_PORT
-#define MAIN_MENU_Y_OFFSET					96						// offset from bottom of screen to top of 4-item main menu
+#define MAIN_MENU_Y_OFFSET					112						// offset from bottom of screen to top of 5-item main menu
 #else
 #define MAIN_MENU_Y_OFFSET					80						// offset from bottom of screen to top of main menu
 #endif
@@ -37,7 +37,7 @@
 #define NUM_OPTION_TICKS					31						// Number of ticks or frames per unit
 
 #ifdef FROGGER_WIN32_PORT
-#define NUM_MAIN_OPTIONS_OPTIONS			4						// Number of "main options" options (START, RACE, OPTIONS, QUIT)
+#define NUM_MAIN_OPTIONS_OPTIONS			5						// Number of "main options" options (START, ARCADE, RACE, OPTIONS, QUIT)
 #else
 #define NUM_MAIN_OPTIONS_OPTIONS			3						// Number of "main options" options
 #endif
@@ -399,6 +399,9 @@ struct __opt_level_complete
 extern	MR_USHORT		Main_options_status;					// Status of operation for main options screen
 
 extern	MR_2DSPRITE*	Start_ptr;
+#ifdef FROGGER_WIN32_PORT
+extern	MR_2DSPRITE*	Arcade_ptr;
+#endif
 extern	MR_2DSPRITE*	Race_ptr;
 extern	MR_2DSPRITE*	Options_ptr;
 #ifdef FROGGER_WIN32_PORT

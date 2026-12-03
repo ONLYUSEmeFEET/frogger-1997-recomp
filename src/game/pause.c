@@ -101,8 +101,11 @@ MR_VOID GameSelectReset(MR_VOID)
 	FROG*			frog;
 	MR_LONG			loop;
 #ifdef FROGGER_WIN32_PORT
-	if (FroggerNet_IsActive())
-		return;
+	{
+		extern int FroggerArcade_IsActive(void);
+		if (FroggerNet_IsActive() || FroggerArcade_IsActive())
+			return;
+	}
 #endif
 				
 	// Make sure all Frogs get a chance to Reset.

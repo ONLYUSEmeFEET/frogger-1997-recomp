@@ -123,6 +123,10 @@ void        FrogCustomGL_DrawTriangles3D(const FrogPreviewTri* tris, int tri_cou
                                          float vx, float vy, float vw, float vh,
                                          float yaw_rad);
 
+/* Arcade Mode Player 2 Cyan MP4 frog anim header */
+void*       FrogCustom_CreateCyanFrogAnimHeader(void);
+void        FrogCustom_DestroyCyanFrogAnimHeader(void);
+
 /* Full teardown (called in frogger_atexit_cleanup() before PsyX_Shutdown()) */
 void        FrogCustom_Shutdown(void);
 void        FrogCustomGL_Shutdown(void);

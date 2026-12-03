@@ -635,6 +635,13 @@ MR_VOID	GameStart(MR_VOID)
 	if (Game_total_players == 1)
 		{
 		game_mode = GAME_MODE_SINGLE_START;
+#ifdef FROGGER_WIN32_PORT
+		{
+			extern int FroggerArcade_IsActive(void);
+			if (FroggerArcade_IsActive())
+				game_mode = GAME_MODE_LEVEL_PLAY;
+		}
+#endif
 
 		// if we are playing jungle 2, then no need for fancy starts, go straight to outro mode,
 		// else goto single_start mode
@@ -678,6 +685,8 @@ MR_VOID	GameStart(MR_VOID)
 #ifdef FROGGER_WIN32_PORT
 	{
 		extern MR_VOID FroggerWin32_CaptureLevelEntrySnapshot(MR_VOID);
+		extern int     FroggerArcade_IsActive(void);
+		extern void    FroggerArcade_OnMapLoaded(void);
 		FroggerWin32_CaptureLevelEntrySnapshot();
 		if (FroggerNet_IsActive())
 			{
@@ -690,6 +699,11 @@ MR_VOID	GameStart(MR_VOID)
 		else
 			{
 			FroggerNetLobbyUI_EnableInGameHud(0);
+			}
+		if (FroggerArcade_IsActive())
+			{
+			Game_start_timer = 0;
+			FroggerArcade_OnMapLoaded();
 			}
 	}
 #endif
@@ -718,6 +732,8 @@ MR_VOID	GameEnd(MR_BOOL play_loading_sfx)
 	{
 		extern MR_VOID Win32InterpInvalidate(MR_VOID);
 		extern void FroggerWin32_ResetInterpolation(void);
+		extern void FroggerArcade_OnMapUnload(void);
+		FroggerArcade_OnMapUnload();
 		Win32InterpInvalidate();
 		FroggerWin32_ResetInterpolation();
 		FroggerNetPause_Reset();
@@ -900,7 +916,15 @@ MR_VOID	GameEnd(MR_BOOL play_loading_sfx)
 #endif
 
 	// Unload theme model WAD
+#ifdef FROGGER_WIN32_PORT
+	{
+		extern int FroggerArcade_IsActive(void);
+		MR_ULONG wad_id = FroggerArcade_IsActive() ? RES_THEME_ORG_WAD : Map_book->mb_model_wad_res_id;
+		MRUnloadResource(wad_id);
+	}
+#else
 	MRUnloadResource(Map_book->mb_model_wad_res_id);
+#endif
 
 	// Free memory allocated during InitialiseMap
 	MRFreeMem(Map_group_entity_roots);
@@ -1061,6 +1085,8 @@ MR_VOID	LevelStart(MR_ULONG game_mode)
 	{
 		extern MR_VOID Win32InterpInvalidate(MR_VOID);
 		extern void FroggerWin32_ResetInterpolation(void);
+		extern void FroggerArcade_OnMapUnload(void);
+		FroggerArcade_OnMapUnload();
 		Win32InterpInvalidate();
 		FroggerWin32_ResetInterpolation();
 	}
@@ -1091,6 +1117,8 @@ MR_VOID	LevelEnd(MR_VOID)
 	{
 		extern MR_VOID Win32InterpInvalidate(MR_VOID);
 		extern void FroggerWin32_ResetInterpolation(void);
+		extern void FroggerArcade_OnMapUnload(void);
+		FroggerArcade_OnMapUnload();
 		Win32InterpInvalidate();
 		FroggerWin32_ResetInterpolation();
 	}
@@ -1541,12 +1569,23 @@ MR_VOID	GameUpdateLogic(MR_VOID)
 	// Is game paused ?
 	if ( !(Game_flags & GAME_FLAG_PAUSED) )
 		{
-		// No ... process logic
-		UnlinkEntities();
-		UpdatePathRunners();
-		UpdateLiveEntities();
-		LinkEntities();
-		UpdateFrogs();
+#ifdef FROGGER_WIN32_PORT
+		extern int  FroggerArcade_IsActive(void);
+		extern void FroggerArcade_Tick(void);
+		if (FroggerArcade_IsActive())
+			{
+			FroggerArcade_Tick();
+			}
+		else
+#endif
+			{
+			// No ... process logic
+			UnlinkEntities();
+			UpdatePathRunners();
+			UpdateLiveEntities();
+			LinkEntities();
+			UpdateFrogs();
+			}
 		UpdateCameras();
 
 		MRUpdateFrames();
@@ -1751,6 +1790,10 @@ MR_VOID Win32InterpInvalidate(MR_VOID)
 	memset(s_curr_tongue_sec, 0, sizeof(s_curr_tongue_sec));
 	memset(s_prev_shadow_ok,  0, sizeof(s_prev_shadow_ok));
 	memset(s_curr_shadow_ok,  0, sizeof(s_curr_shadow_ok));
+	{
+		extern void FroggerArcade_InterpInvalidate(void);
+		FroggerArcade_InterpInvalidate();
+	}
 }
 
 static MR_VOID Win32InterpCapture(MR_LONG cam_t[SYSTEM_MAX_VIEWPORTS][3],
@@ -2172,6 +2215,10 @@ static MR_VOID Win32InterpApply(double alpha)
 		}
 	MRUpdateFrames();
 	MRUpdateViewportRenderMatrices();
+	{
+		extern void FroggerArcade_InterpApply(double alpha);
+		FroggerArcade_InterpApply(alpha);
+	}
 	s_interp_applied = TRUE;
 }
 
@@ -2241,6 +2288,10 @@ static MR_VOID Win32InterpRestore(MR_VOID)
 			s_curr_ents[i].le = NULL;
 			}
 		}
+	{
+		extern void FroggerArcade_InterpRestore(void);
+		FroggerArcade_InterpRestore();
+	}
 }
 
 MR_VOID FroggerWin32_RestoreInterpolation(MR_VOID)
@@ -2409,7 +2460,7 @@ void FroggerWin32_QAScriptStep(const char* script_name, unsigned long long frame
 		    !High_score_view_flyon_counter &&
 		    !High_score_view_flyoff_counter)
 			{
-			Option_number = 3;
+			Option_number = NUM_MAIN_OPTIONS_OPTIONS - 1;
 			FroggerInput_InjectQAButton(MR_IPPSX_CROSS);
 			s_qa_stage = 1;
 			}
@@ -2665,7 +2716,7 @@ void FroggerWin32_QAScriptStep(const char* script_name, unsigned long long frame
 		    !High_score_view_flyon_counter &&
 		    !High_score_view_flyoff_counter)
 			{
-			Option_number = 1;
+			Option_number = 2;
 			FroggerInput_InjectQAButton(MR_IPPSX_CROSS);
 			s_qa_stage = 1;
 			s_qa_stage_frame = frame_num;
@@ -3107,6 +3158,24 @@ MR_VOID	GameMainloop(MR_VOID)
 #endif
 
 #ifdef FROGGER_WIN32_PORT
+	{
+		extern int  FroggerArcade_ConsumeExitRequest(void);
+		extern void FroggerArcade_ShutdownSession(void);
+		if (FroggerArcade_ConsumeExitRequest())
+			{
+			FroggerMenuUI_CloseAll();
+			FroggerMenuUI_BeginTransition();
+			GameEnd(FALSE);
+			FroggerArcade_ShutdownSession();
+			Game_viewports[0]    = Option_viewport_ptr;
+			Game_total_players   = 1;
+			Game_total_viewports = 1;
+			Sel_mode             = SEL_MODE_ARCADE;
+			Frog_local_id        = 0;
+			Option_page_request  = OPTIONS_PAGE_MAIN_OPTIONS;
+			return;
+			}
+	}
 	if (FroggerWin32_ConsumeNetDisconnect())
 		{
 		const char* err = FroggerNet_GetLastError();
@@ -3187,6 +3256,10 @@ MR_VOID	GameMainloop(MR_VOID)
 					memset(s_prev_shadow_ok, 0, sizeof(s_prev_shadow_ok));
 					memset(s_curr_shadow_ok, 0, sizeof(s_curr_shadow_ok));
 					memset(s_latched_pad_down, 0, sizeof(s_latched_pad_down));
+					{
+						extern void FroggerArcade_InterpInvalidate(void);
+						FroggerArcade_InterpInvalidate();
+					}
 					}
 				if (!interp_enabled)
 					{
@@ -3253,6 +3326,10 @@ MR_VOID	GameMainloop(MR_VOID)
 						                   s_curr_tongue_v, s_curr_tongue_sec,
 						                   s_curr_shadow_c, s_curr_shadow_ok,
 						                   s_curr_ents, &s_curr_ent_count);
+						{
+							extern void FroggerArcade_InterpCapture(int is_first);
+							FroggerArcade_InterpCapture(!s_interp_valid);
+						}
 						if (!s_interp_valid)
 							{
 							memcpy(s_prev_cam_t, s_curr_cam_t, sizeof(s_prev_cam_t));
@@ -3417,11 +3494,22 @@ MR_VOID	GameMainloop(MR_VOID)
   				Game_start_timer--;
 
 			// Call game main loop callback
+#ifdef FROGGER_WIN32_PORT
+			{
+				extern int FroggerArcade_IsActive(void);
+				if (!FroggerArcade_IsActive() && Game_mode < GAME_MODE_MAX)
+					{
+					if (Game_mainloop_update_functions[Game_mode])
+						(Game_mainloop_update_functions[Game_mode])();
+					}
+			}
+#else
 			if (Game_mode < GAME_MODE_MAX)
 				{
 				if (Game_mainloop_update_functions[Game_mode])
 					(Game_mainloop_update_functions[Game_mode])();
 				}
+#endif
 #ifdef FROGGER_WIN32_PORT
 			if (Game_running &&
 			    Game_mode == GAME_MODE_LEVEL_PLAY &&

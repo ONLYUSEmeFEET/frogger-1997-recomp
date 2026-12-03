@@ -55,6 +55,7 @@ void FroggerConfig_SetDefaults(void) {
     g_frogger_cfg.starting_lives        = 3;
     g_frogger_cfg.difficulty            = FROGGER_DIFF_NORMAL;
     g_frogger_cfg.content_mode          = FROGGER_CONTENT_VANILLA;
+    g_frogger_cfg.language              = 0;
 
     g_frogger_cfg.debug_overlay         = 0;
     g_frogger_cfg.wireframe_mode        = 0;
@@ -121,6 +122,7 @@ static void clamp_config_struct(FroggerConfig* cfg) {
     }
     if (cfg->difficulty < 0 || cfg->difficulty > 2) cfg->difficulty = FROGGER_DIFF_NORMAL;
     cfg->content_mode = cfg->content_mode ? FROGGER_CONTENT_RESTORED : FROGGER_CONTENT_VANILLA;
+    if (cfg->language < 0 || cfg->language > 4) cfg->language = 0;
 
     for (int p = 0; p < 4; p++) {
         FroggerPlayerInputCfg* c = &cfg->controls[p];
@@ -266,6 +268,7 @@ void FroggerConfig_Load(const char* ini_path) {
         else if (strcmp(k, "starting_lives") == 0)        g_frogger_cfg.starting_lives = atoi(v);
         else if (strcmp(k, "difficulty") == 0)            g_frogger_cfg.difficulty = atoi(v);
         else if (strcmp(k, "content_mode") == 0)          g_frogger_cfg.content_mode = atoi(v);
+        else if (strcmp(k, "language") == 0)              g_frogger_cfg.language = atoi(v);
         else if (strcmp(k, "debug_overlay") == 0)         g_frogger_cfg.debug_overlay = atoi(v);
         else if (strcmp(k, "skip_fmv") == 0)              g_frogger_cfg.skip_fmv = atoi(v);
         else if (strcmp(k, "disc_image") == 0)            copy_str_safe(g_frogger_cfg.disc_image,    sizeof(g_frogger_cfg.disc_image), v);
@@ -326,6 +329,8 @@ void FroggerConfig_SaveFrom(const char* ini_path, const FroggerConfig* src) {
     fprintf(f, "difficulty = %d\n", cfg.difficulty);
     fprintf(f, "# content_mode: 0 = Vanilla / Purist (SP arcade), 1 = Restored Content (all 9 MP arenas are always available in Race)\n");
     fprintf(f, "content_mode = %d\n", cfg.content_mode);
+    fprintf(f, "# language: 0 = English, 1 = Italian, 2 = German, 3 = French, 4 = Spanish\n");
+    fprintf(f, "language = %d\n", cfg.language);
     fprintf(f, "debug_overlay = %d\n", cfg.debug_overlay);
     fprintf(f, "skip_fmv = %d\n\n", cfg.skip_fmv);
 

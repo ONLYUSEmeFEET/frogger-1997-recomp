@@ -163,9 +163,24 @@ MR_VOID	main(MR_VOID)
 
 //#ifdef	MR_GATSO
 	// Load in fixed vram stuff for the GATSO Font??
+#ifdef FROGGER_WIN32_PORT
+	{
+		extern int      FroggerWin32_GetConfiguredLanguage(void);
+		extern MR_ULONG Language_res[];
+		extern MR_ULONG Opt_resource_files[];
+		Game_language = (MR_ULONG)FroggerWin32_GetConfiguredLanguage();
+		MRLoadResource(Language_res[Game_language]);
+		MRProcessResource(Language_res[Game_language]);
+		MRUnloadResource(Language_res[Game_language]);
+		MRLoadResource(Opt_resource_files[Game_language]);
+		MRProcessResource(Opt_resource_files[Game_language]);
+		MRUnloadResource(Opt_resource_files[Game_language]);
+	}
+#else
 	MRLoadResource(RES_FIXE_VRAM_VLO);
 	MRProcessResource(RES_FIXE_VRAM_VLO);
 	MRUnloadResource(RES_FIXE_VRAM_VLO);
+#endif
 //#endif
 
 	// Load in and init gatso
@@ -179,7 +194,9 @@ MR_VOID	main(MR_VOID)
 	GameColdInitialise();
 
 	// Initialise language (set on boot-up anyway)
+#ifndef FROGGER_WIN32_PORT
 	Game_language 	= GAME_LANGUAGE_ENGLISH;
+#endif
 
 #ifdef PSX		//-psx specific code-----------------------------------------------------------
 	// Setup display
@@ -226,8 +243,21 @@ MR_VOID	main(MR_VOID)
 		extern int  FroggerWin32_GetBootMapId(void);
 		extern int  FroggerNet_HasCliMode(void);
 		extern void FroggerNetLobbyUI_OpenFromCLI(int initial_map_id);
+		extern int  FroggerArcade_HasBootFlag(void);
+		extern void FroggerArcade_RequestStart(void);
 		int boot_map = FroggerWin32_GetBootMapId();
-		if (FroggerNet_HasCliMode())
+		if (FroggerArcade_HasBootFlag())
+			{
+			FroggerArcade_RequestStart();
+			Game_map				= LEVEL_ORIGINAL1;
+			Game_total_viewports	= 1;
+			Game_total_players		= 1;
+			Sel_mode				= SEL_MODE_ARCADE;
+			Option_page_current		= OPTIONS_PAGE_GAME;
+			MRShowDisplay();
+			GameInitialise();
+			}
+		else if (FroggerNet_HasCliMode())
 			{
 			Game_total_viewports = 1;
 			Game_total_players   = 1;

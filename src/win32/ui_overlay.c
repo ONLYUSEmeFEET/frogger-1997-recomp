@@ -4,6 +4,7 @@
  * 3D-rendered Gamepad/Keyboard/X/1UP-4UP icons over the live 3D pond or gameplay.
  */
 #include "ui_overlay.h"
+#include "arcade_mode.h"
 #include "win32_config.h"
 #include "PsyX/PsyX_public.h"
 #include "PsyX/common/glad.h"
@@ -969,7 +970,8 @@ void UI_RenderFrame(void) {
         }
     }
 
-    if (!s_ui_draw_cb && !s_ui_hud_cb && !has_toast) return;
+    int arcade_draw = FroggerArcade_WantsOverlayDraw();
+    if (!s_ui_draw_cb && !s_ui_hud_cb && !has_toast && !arcade_draw) return;
 
     int win_w = 0, win_h = 0;
     PsyX_GetScreenSize(&win_w, &win_h);
@@ -1049,6 +1051,9 @@ void UI_RenderFrame(void) {
 
         if (s_ui_hud_cb) {
             s_ui_hud_cb();
+        }
+        if (arcade_draw) {
+            FroggerArcade_DrawOverlay();
         }
         if (s_ui_draw_cb) {
             s_ui_draw_cb();

@@ -3,6 +3,7 @@
  * Transition Backdrop, and Upgraded In-Game Pause Menu for Frogger (1997)
  */
 #include "menu_pages.h"
+#include "arcade_mode.h"
 #include "museum_ui.h"
 #include "controls_ui.h"
 #include "input_remap.h"
@@ -106,6 +107,7 @@ enum {
     GP_ROW_LIVES = 0,
     GP_ROW_DIFF,
     GP_ROW_CONTENT,
+    GP_ROW_LANGUAGE,
     GP_ROW_SKIP_FMV,
     GP_ROW_CUSTOMIZER,
     GP_ROW_MUSEUM,
@@ -799,6 +801,7 @@ static void apply_global_preset(int preset_id) {
     FroggerWin32_CommitGameplayField(GAME_FIELD_STARTING_LIVES);
     FroggerWin32_CommitGameplayField(GAME_FIELD_DIFFICULTY);
     FroggerWin32_CommitGameplayField(GAME_FIELD_CONTENT_MODE);
+    FroggerWin32_CommitGameplayField(GAME_FIELD_LANGUAGE);
     FroggerWin32_CommitGameplayField(GAME_FIELD_SKIP_FMV);
     FroggerWin32_CommitGameplayField(GAME_FIELD_DEBUG_OVERLAY);
     for (int p = 0; p < 4; p++) {
@@ -1131,7 +1134,7 @@ static int update_gameplay_page(int is_pause) {
             }
         }
         int row_count_m = (s_gp_tab == 0) ? GP_ROW_COUNT : (s_gp_tab == 1 ? CH_ROW_COUNT : PR_ROW_COUNT);
-        float rh_m      = (s_gp_tab == 0) ? 35.0f : (s_gp_tab == 1 ? 42.0f : 62.0f);
+        float rh_m      = (s_gp_tab == 0) ? 32.0f : (s_gp_tab == 1 ? 42.0f : 62.0f);
         float hith_m    = rh_m - 6.0f;
         int prev_row = s_gp_row;
         int mact = mouse_hit_rows(px + 20.0f, py + 60.0f, pw - 40.0f, rh_m, hith_m, row_count_m, &s_gp_row, (s_gp_tab != 2));
@@ -1210,6 +1213,19 @@ static int update_gameplay_page(int is_pause) {
                     FroggerWin32_CommitGameplayField(GAME_FIELD_CONTENT_MODE);
                     FroggerWin32_PlayMenuHopSfx();
                     UI_ShowToast(g_frogger_cfg.content_mode ? "CONTENT: RESTORED (NEXT LOAD)" : "CONTENT: VANILLA (NEXT LOAD)", 2.0);
+                }
+                break;
+
+            case GP_ROW_LANGUAGE:
+                if (delta || trig[NAV_CONFIRM]) {
+                    if (FroggerNet_IsActive()) {
+                        UI_ShowToast("LANGUAGE LOCKED IN NETWORK MATCH", 2.0);
+                    } else {
+                        g_frogger_cfg.language = (g_frogger_cfg.language + (delta ? delta : +1) + 5) % 5;
+                        FroggerWin32_CommitGameplayField(GAME_FIELD_LANGUAGE);
+                        FroggerWin32_PlayMenuHopSfx();
+                        UI_ShowToast("LANGUAGE APPLIED ON RETURN TO MAIN MENU", 2.0);
+                    }
                 }
                 break;
 
@@ -1838,14 +1854,16 @@ PauseMenuAction FroggerMenuUI_UpdatePause(void) {
 
     int net_active = FroggerNet_IsActive();
 
+    int arcade_active = FroggerArcade_IsActive();
+    int compact_opts  = (net_active || arcade_active);
     if (s_pause_in_options) {
-        int popt_count = net_active ? 4 : POPT_ROW_COUNT;
+        int popt_count = compact_opts ? 4 : POPT_ROW_COUNT;
         if (s_popt_row >= popt_count) s_popt_row = 0;
         {
-            float px = 260.0f, py = net_active ? 104.0f : 56.0f, pw = UI_VIRT_W - 520.0f;
-            float ry0 = py + (net_active ? 62.0f : 56.0f);
-            float rh  = net_active ? 50.0f : 40.0f;
-            float hh  = net_active ? 42.0f : 34.0f;
+            float px = 260.0f, py = compact_opts ? 104.0f : 56.0f, pw = UI_VIRT_W - 520.0f;
+            float ry0 = py + (compact_opts ? 62.0f : 56.0f);
+            float rh  = compact_opts ? 50.0f : 40.0f;
+            float hh  = compact_opts ? 42.0f : 34.0f;
             int mact = mouse_hit_rows(px + 24.0f, ry0, pw - 48.0f, rh, hh, popt_count, &s_popt_row, 0);
             if (mact == -99) trig[NAV_BACK] = 1;
             else if (mact > 0) trig[NAV_CONFIRM] = 1;
@@ -1864,7 +1882,7 @@ PauseMenuAction FroggerMenuUI_UpdatePause(void) {
             FroggerWin32_PlayMenuHopSfx();
         } else if (trig[NAV_CONFIRM]) {
             FroggerWin32_PlayMenuConfirmSfx();
-            if (net_active) {
+            if (compact_opts) {
                 switch (s_popt_row) {
                     case 0: FroggerMenuUI_OpenVideo(); break;
                     case 1: FroggerMenuUI_OpenAudio(); break;
@@ -1913,11 +1931,11 @@ PauseMenuAction FroggerMenuUI_UpdatePause(void) {
     }
 
     /* Root Pause menu */
-    int root_count = net_active ? 3 : PAUSE_ROW_COUNT;
+    int root_count = net_active ? 3 : (arcade_active ? 4 : PAUSE_ROW_COUNT);
     if (s_pause_row >= root_count) s_pause_row = 0;
     {
         float px  = net_active ? 250.0f : 270.0f;
-        float py  = net_active ? 122.0f : 92.0f;
+        float py  = net_active ? 122.0f : (arcade_active ? 108.0f : 92.0f);
         float pw  = UI_VIRT_W - px * 2.0f;
         float ry0 = py + (net_active ? 62.0f : 68.0f);
         float rh  = net_active ? 52.0f : 50.0f;
@@ -1945,6 +1963,19 @@ PauseMenuAction FroggerMenuUI_UpdatePause(void) {
                     s_popt_row         = 0;
                     return PAUSE_ACTION_NONE;
                 case 2: return PAUSE_ACTION_MAIN_MENU;
+                default: break;
+            }
+        } else if (arcade_active) {
+            switch (s_pause_row) {
+                case 0: return PAUSE_ACTION_RESUME;
+                case 1:
+                    FroggerArcade_RestartGame();
+                    return PAUSE_ACTION_RESUME;
+                case 2:
+                    s_pause_in_options = 1;
+                    s_popt_row         = 0;
+                    return PAUSE_ACTION_NONE;
+                case 3: return PAUSE_ACTION_MAIN_MENU;
                 default: break;
             }
         } else {
@@ -2219,13 +2250,14 @@ static void draw_gameplay_page(void) {
     }
 
     float ry = py + 60.0f;
-    float row_h = (s_gp_tab == 0) ? 35.0f : (s_gp_tab == 1 ? 42.0f : 62.0f);
+    float row_h = (s_gp_tab == 0) ? 32.0f : (s_gp_tab == 1 ? 42.0f : 62.0f);
 
     if (s_gp_tab == 0) {
         const char* labels[GP_ROW_COUNT] = {
             "STARTING LIVES (JP QOL)",
             "DIFFICULTY",
             "CONTENT MODE",
+            "LANGUAGE",
             "SKIP INTRO / OUTRO FMV",
             "FROG CUSTOMIZER (P1-P4)",
             "BONUS & ARCHIVE MUSEUM",
@@ -2265,6 +2297,15 @@ static void draw_gameplay_page(void) {
                     snprintf(val, sizeof(val), "< %s >",
                              g_frogger_cfg.content_mode ? "RESTORED CONTENT" : "VANILLA (PURIST)");
                     break;
+                case GP_ROW_LANGUAGE: {
+                    static const char* const k_lang_names[5] = {
+                        "ENGLISH", "ITALIAN", "GERMAN", "FRENCH", "SPANISH"
+                    };
+                    int li = g_frogger_cfg.language;
+                    if (li < 0 || li > 4) li = 0;
+                    snprintf(val, sizeof(val), "< %s (%s) >", k_lang_names[li], FroggerWin32_GetDiscRegionName());
+                    break;
+                }
                 case GP_ROW_SKIP_FMV:
                     snprintf(val, sizeof(val), "< %s >", g_frogger_cfg.skip_fmv ? "ON" : "OFF");
                     break;
@@ -2585,6 +2626,30 @@ static void draw_pause_menu(void) {
             UI_DrawHintBar("MATCH CONTINUES LIVE   UP/DOWN: SELECT   ENTER/A: CONFIRM   ESC/START/B: RESUME");
             return;
         }
+        if (FroggerArcade_IsActive()) {
+            static const char* s_arcade_pause_labels[4] = {
+                "RESUME GAME",
+                "RESTART ARCADE",
+                "OPTIONS",
+                "QUIT TO MAIN MENU"
+            };
+            float px = 270.0f, py = 108.0f, pw = UI_VIRT_W - 540.0f, ph = 286.0f;
+            UI_DrawPanel(px, py, pw, ph, UI_RGBA(8, 22, 36, 234), UI_RGBA(246, 210, 62, 245));
+            UI_DrawTextCentered(UI_VIRT_W * 0.5f, py + 18.0f, 2.35f, UI_RGBA(255, 228, 72, 255), "ARCADE PAUSED");
+            UI_DrawRect(px + 24.0f, py + 54.0f, pw - 48.0f, 2.0f, UI_RGBA(66, 134, 118, 215));
+
+            float ry = py + 68.0f;
+            for (int i = 0; i < 4; i++) {
+                int sel = (i == s_pause_row);
+                draw_row_highlight(px + 24.0f, ry, pw - 48.0f, 42.0f, sel);
+                UI_DrawTextCentered(UI_VIRT_W * 0.5f, ry + 13.0f, 1.6f,
+                                    sel ? UI_RGBA(255, 248, 175, 255) : UI_RGBA(205, 228, 222, 240),
+                                    s_arcade_pause_labels[i]);
+                ry += 50.0f;
+            }
+            UI_DrawHintBar("UP/DOWN: SELECT   ENTER/SPACE/A: CONFIRM   ESC/START/B: RESUME");
+            return;
+        }
         const char* s_pause_labels[PAUSE_ROW_COUNT] = {
             "RESUME GAME",
             "RESTART LEVEL",
@@ -2608,7 +2673,7 @@ static void draw_pause_menu(void) {
         }
         UI_DrawHintBar("UP/DOWN: SELECT   ENTER/SPACE/A: CONFIRM   ESC/START/B: RESUME");
     } else {
-        if (net_active) {
+        if (net_active || FroggerArcade_IsActive()) {
             static const char* s_net_popt_labels[4] = {
                 "VIDEO & DISPLAY",
                 "AUDIO VOLUME",
@@ -2617,7 +2682,8 @@ static void draw_pause_menu(void) {
             };
             float px = 260.0f, py = 104.0f, pw = UI_VIRT_W - 520.0f, ph = 282.0f;
             UI_DrawPanel(px, py, pw, ph, UI_RGBA(8, 22, 36, 234), UI_RGBA(246, 210, 62, 245));
-            UI_DrawTextCentered(UI_VIRT_W * 0.5f, py + 16.0f, 2.0f, UI_RGBA(255, 228, 72, 255), "NETWORK OPTIONS");
+            UI_DrawTextCentered(UI_VIRT_W * 0.5f, py + 16.0f, 2.0f, UI_RGBA(255, 228, 72, 255),
+                                net_active ? "NETWORK OPTIONS" : "ARCADE OPTIONS");
             UI_DrawRect(px + 24.0f, py + 48.0f, pw - 48.0f, 2.0f, UI_RGBA(66, 134, 118, 215));
 
             float ry = py + 62.0f;

@@ -280,6 +280,7 @@ void PsyX_SPUAL_ShutdownSound()
 		alDeleteAuxiliaryEffectSlots(1, g_ALEffectSlots);
 	}
 
+	alcMakeContextCurrent(NULL);
 	alcDestroyContext(g_ALCcontext);
 	alcCloseDevice(g_ALCdevice);
 

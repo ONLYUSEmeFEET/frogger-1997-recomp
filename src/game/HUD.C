@@ -1205,6 +1205,10 @@ MR_VOID	UpdateHUD(MR_VOID)
 		}
 
 #ifdef FROGGER_WIN32_PORT
+	{
+		extern void FroggerArcade_UpdateNativeHud(void);
+		FroggerArcade_UpdateNativeHud();
+	}
 	if (s_win32_debug_text_area)
 		{
 		if (FroggerWin32_IsDebugOverlay())
@@ -1294,10 +1298,32 @@ MR_VOID	UpdateHUDScript(	HUD_ITEM*	item,
 								Hud_build_text_digits[0] = frog->fr_score;
 			
 								// If multi-player, score text is colour of frog
+#ifdef FROGGER_WIN32_PORT
+								{
+									extern int FroggerArcade_IsActive(void);
+									extern int FroggerArcade_GetActivePlayerIndex(void);
+									if (FroggerArcade_IsActive())
+										{
+										MR_LONG ap = FroggerArcade_GetActivePlayerIndex();
+										j = (ap == 1) ? MR_FONT_COLOUR_CYAN : MR_FONT_COLOUR_GREEN;
+										if (item->hi_api_0)
+											{
+											Hud_build_text_digits[0] = (MR_ULONG)(ap + 1);
+											MRBuildText(item->hi_api_0, text_hud_score_words_right, j);
+											Hud_build_text_digits[0] = frog->fr_score;
+											}
+										}
+									else if (Game_total_viewports > 1)
+										j = MR_FONT_COLOUR_GREY + Frog_player_data[id].fp_player_id;
+									else
+										j = MR_FONT_COLOUR_WHITE;
+								}
+#else
 								if (Game_total_viewports > 1)
 									j = MR_FONT_COLOUR_GREY + Frog_player_data[id].fp_player_id;
 								else
 									j = MR_FONT_COLOUR_WHITE;
+#endif
 
 								if 	(
 									(Game_total_viewports > 1) &&

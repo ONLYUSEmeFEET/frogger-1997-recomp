@@ -3,7 +3,7 @@
 # Frogger (1997) – Windows 11 Native Recomp
 
 **A native Windows 10/11 PC port and recompilation of Millennium Interactive's *Frogger* (1997)**  
-High-FPS Interpolation • True 16:9 Widescreen • 4-Player Local & TCP/IP Network Race • 3D Frog Customizer
+High-FPS Interpolation • True 16:9 Widescreen • 1981 Arcade Mode • 4-Player Local & TCP/IP Network Race • 3D Frog Customizer
 
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?style=flat-square)
 ![Renderer](https://img.shields.io/badge/Renderer-OpenGL%203.3%20%2B%20PsyCross-5586A4?style=flat-square)
@@ -35,9 +35,9 @@ High-FPS Interpolation • True 16:9 Widescreen • 4-Player Local & TCP/IP Netw
 | :---: | :---: |
 | ![3D Frog Customizer](docs/screenshots/frog_customizer.png) | ![Network Lobby](docs/screenshots/network_lobby.png) |
 
-| Main Menu (3D Pond + Native Mouse Support) |
-| :---: |
-| ![Main Menu](docs/screenshots/main_menu.png) |
+| Main Menu (3D Pond + Native Mouse Support) | 1981 Arcade Mode (1:1 Remake in 3D) |
+| :---: | :---: |
+| ![Main Menu](docs/screenshots/main_menu.png) | ![1981 Arcade Mode](docs/screenshots/arcade_mode.png) |
 
 ---
 
@@ -67,15 +67,20 @@ High-FPS Interpolation • True 16:9 Widescreen • 4-Player Local & TCP/IP Netw
 ### Quality of Life, Saves & Toggleable Restored Mode
 - **Native PS1 Disc Audio & FMV Playback** – Streams all original PlayStation 1 XA-ADPCM music tracks (`L_TUNES1..5.STR`) and MDEC v2 `.STR` FMV cutscenes (`HASLOGO.STR`, `INTRO.STR`, `OUTRO.STR`, `CREDITS.STR`) directly from your `.bin` disc image with zero external WAV or video files required. Toggle **Skip FMV** in **Options -> Gameplay & Saves** (or in RecompLauncher) to watch or skip cutscenes.
 - **Atomic Crash-Safe Saves (`saves/frogger.sav`)** – Auto-saves atomically on every level completion, zone/level unlock, and high score, plus a best-effort emergency save in the Win32 crash handler (with full RecompLauncher Cloud Saves, 240p ReShade Looks, and Big Picture fullscreen support).
-- **Japanese PS1 Options** – Configurable starting lives (`3 / 5 / 7`) and difficulty (`Easy` with no timeout deaths / `Normal` / `Hard`).
-- **Vanilla Default + Toggleable Restored Content** – Ships in **Vanilla (`content_mode = 0`)** by default. Toggle **Restored Mode** (`F9` or Gameplay Options) to unlock Single-Player Arcade conversions of multiplayer arenas underneath Jungle, the Caves firefly light fix, and unused completion music.
+- **Japanese PS1 Options & Multi-Language Support** – Configurable starting lives (`3 / 5 / 7`), difficulty (`Easy` with no timeout deaths / `Normal` / `Hard`), and native PS1 `language` (`0` = English, `1` = Italian, `2` = German, `3` = French, `4` = Spanish in Gameplay Options / `frogger.ini`).
+- **Vanilla Default + Toggleable Restored Content** – Ships in **Vanilla (`content_mode = 0`, `language = 0` English)** by default. Toggle **Restored Mode** (`F9` or Gameplay Options) to unlock Single-Player Arcade conversions of multiplayer arenas underneath Jungle, the Caves firefly light fix, and unused completion music.
 - **Read-Only Bonus & Archive Museum** – 3-tab archive viewer (**Archive Gallery**, **3D Model Viewer**, **Dev Timeline**) when optional user-supplied archive files are present under `mods/museum/`.
+
+### 1981 Arcade Mode (1:1 Remake in 3D)
+- **Classic 1981 Ruleset on PS1 3D Assets** – Launch **ARCADE** directly from the Main Menu (always available in both Vanilla and Restored modes, or via `--boot-arcade`) for a native C 1:1 remake of the 1981 *Frogger* arcade game rendered live on `ORG1` with PS1 `THEME_ORG` 3D models, Retro OST/SFX, native PS1 HUD widgets, and a locked *Centipede*-3D-inspired full-board 3D Stage Camera.
+- **Baby Frog Home-Bay Rescues & Strict 1981 Progression** – Pure 4-way hop controls, 3 starting lives, 1-UP at 20,000 points, 30-second frog timer, endless 5-stage difficulty loop (bulldozers, trucks, cars, lorries, logs, diving turtles, river crocodile, home-bay croc head, median & log snakes, otter, bonus fly, and Lady Frog), rescuing all 5 colored PS1 Baby Frogs to clear each stage.
+- **1P & 2P Alternating + Persistent Top-10 High Scores** – Supports 1-Player and classic 2-Player Alternating (`1UP`/`2UP`) with a dedicated 3-letter initials Top-10 leaderboard saved to `arcade_highscores.dat` alongside your save file.
 
 ---
 
 ## Getting Started (Legal Disc Setup)
 
-1. **Obtain your own legally owned copy of *Frogger* (1997) for PlayStation 1** (USA `SLUS_005.06` recommended) and dump it to Mode2/2352 `.bin` / `.cue` format.
+1. **Obtain your own legally owned copy of *Frogger* (1997) for PlayStation 1** – supports **USA (`SLUS_005.06`)**, **PAL EUR (`SLES_007.04`)**, and **JPN (`SLPS_013.99`)** retail Mode2/2352 `.bin` / `.cue` disc images (auto-detects the PSX executable and extracts the live `MWI` table at boot while keeping `logic_hz` user-configured).
 2. Place `Frogger (USA).bin` anywhere on your PC (or at the default path `resources/discs/Frogger (USA)/Frogger (USA).bin`).
 3. Launch **`frogger.exe`**:
    - If the disc is not at the default path, a **Windows File Picker** will open automatically so you can select your `.bin` image.

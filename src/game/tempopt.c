@@ -89,6 +89,9 @@ MR_LONG		Demo_time;								// Time demo mode lasts for
 MR_ULONG	Num_demo_levels_seen = 0;				// Number of demo levels viewed so far
 
 MR_2DSPRITE*	Start_ptr;
+#ifdef FROGGER_WIN32_PORT
+MR_2DSPRITE*	Arcade_ptr;
+#endif
 MR_2DSPRITE*	Race_ptr;
 MR_2DSPRITE*	Options_ptr;
 #ifdef FROGGER_WIN32_PORT
@@ -870,7 +873,12 @@ MR_VOID	AntiPiracyUpdate(MR_VOID)
 		extern int FroggerWin32_SkipFMV(void);
 		if (FroggerWin32_SkipFMV())
 			{
-			/* Skip 24-bit FMV display teardown/recreate pages to avoid 2 blank boot frames */
+			/* Skip 24-bit FMV display teardown/recreate pages to avoid 2 blank boot frames.
+			 * Hide Sel_level_title (im_froglogo) BEFORE OptionStart() renders this transition
+			 * frame's OT: CheckStartup() -> LoadOptionsResources() immediately overwrites VRAM
+			 * pages 7-10 (right half of im_froglogo) with Opt_resource_files[Game_language]
+			 * before that queued OT is drawn on the next MRSwapDisplay(). */
+			Sel_level_title->sp_core.sc_flags |= MR_SPF_NO_DISPLAY;
 			StopLoadingSfxLoop();
 			Intro_first_time = FALSE;
 			Option_page_request = OPTIONS_PAGE_CHECK;
@@ -1248,6 +1256,195 @@ MR_VOID	IntroShutdown(MR_VOID)
 *
 *%%%**************************************************************************/
 
+#ifdef FROGGER_WIN32_PORT
+static MR_UBYTE  s_arcade_glyph_4bpp[14 * 64];
+static MR_USHORT s_arcade_src_pal[16];
+static int       s_arcade_glyph_w      = 0;
+static int       s_arcade_glyph_h      = 0;
+static int       s_arcade_glyph_cached = 0;
+
+/* One-time RAM cache of 14px 4bpp "VIDEO OPTIONS" & "GAMEPLAY OPTIONS" pond labels
+ * captured from English OPTE_RAM.VLO so Options Hub pads #2 and #3 display cleanly in all 5 languages. */
+static MR_UBYTE  s_pond_video_4bpp[14 * 256];
+static MR_USHORT s_pond_video_pal[16];
+static int       s_pond_video_w        = 0;
+static MR_UBYTE  s_pond_gameplay_4bpp[14 * 256];
+static MR_USHORT s_pond_gameplay_pal[16];
+static int       s_pond_gameplay_w     = 0;
+static int       s_pond_labels_cached  = 0;
+
+static void OptionsCaptureNativePondLabels(void);
+
+static void MainOptionsCaptureArcadeGlyphs(void)
+{
+	/* Capture 60x14 4bpp "ARCADE" glyphs + 16-entry CLUT once from English OPTE_RAM.VLO
+	 * im_opt_select_card ("SELECT MEMORY CARD": C=143..152, A=153..163, R=164..173,
+	 * D=174..183, E=81..89) so non-English languages can composite ARCADE without OPTE resident. */
+	MR_TEXTURE* src_card = &im_opt_select_card;
+	MR_USHORT   src_buf[14 * 64];
+	MR_RECT     r;
+	int         h = 14, k, cx, x, y, total_w;
+	int         s_x0[6]  = { 153, 164, 143, 153, 174, 81 };
+	int         s_x1[6]  = { 163, 173, 152, 163, 183, 89 };
+	int         s_gap[6] = { 1,   1,   1,   1,   1,   0  };
+
+	if (s_arcade_glyph_cached)
+		return;
+	if (!src_card || src_card->te_h != 14 || (((src_card->te_tpage_id >> 7) & 3) != 0))
+		return;
+
+	total_w = 0;
+	for (k = 0; k < 6; k++)
+		{
+		if (s_x1[k] <= s_x0[k] || s_x1[k] > (int)src_card->te_w)
+			return;
+		total_w += (s_x1[k] - s_x0[k]) + s_gap[k];
+		}
+	if (total_w <= 0 || total_w > 64)
+		return;
+
+	{
+		MR_RECT cr;
+		cr.x = (MR_SHORT)MR_GET_TEXTURE_CLUT_X(src_card);
+		cr.y = (MR_SHORT)MR_GET_TEXTURE_CLUT_Y(src_card);
+		cr.w = 16; cr.h = 1;
+		StoreImage(&cr, (MR_ULONG*)s_arcade_src_pal);
+	}
+
+	int su0 = (int)src_card->te_u0;
+	int srx = ((src_card->te_tpage_id & 0xf) << 6) + (su0 >> 2);
+	int sry = ((src_card->te_tpage_id & 0x10) << 4) + (int)src_card->te_v0;
+	int srw = ((su0 + (int)src_card->te_w + 3) >> 2) - (su0 >> 2);
+	if (srw <= 0 || srw > 64)
+		return;
+
+	r.x = (MR_SHORT)srx; r.y = (MR_SHORT)sry; r.w = (MR_SHORT)srw; r.h = (MR_SHORT)h;
+	StoreImage(&r, (MR_ULONG*)src_buf);
+
+	memset(s_arcade_glyph_4bpp, 0, sizeof(s_arcade_glyph_4bpp));
+	cx = 0;
+	for (k = 0; k < 6; k++)
+		{
+		for (y = 0; y < h; y++)
+			{
+			for (x = s_x0[k]; x < s_x1[k]; x++)
+				{
+				int sb = (su0 & 3) + x;
+				MR_UBYTE idx = (MR_UBYTE)((src_buf[y * srw + (sb >> 2)] >> ((sb & 3) * 4)) & 0xfu);
+				int dx = cx + (x - s_x0[k]);
+				if (dx >= 0 && dx < 64)
+					s_arcade_glyph_4bpp[y * 64 + dx] = idx;
+				}
+			}
+		cx += (s_x1[k] - s_x0[k]) + s_gap[k];
+		}
+
+	s_arcade_glyph_w      = total_w;
+	s_arcade_glyph_h      = h;
+	s_arcade_glyph_cached = 1;
+}
+
+static MR_TEXTURE* MainOptionsComposeArcadeTexture(void)
+{
+	/* Composite cached 60x14 4bpp "ARCADE" glyphs into unused OPTION_TEXT_SAVE_FAILED
+	 * (PS1 Memory Card error string – never shown on Win32, preserving Options Hub pad #4)
+	 * using the active language's OPTION_TEXT_RACE CLUT. */
+	static MR_UBYTE s_orig_arcade_dst_w[MAX_NUM_LANGUAGES] = { 0 };
+	MR_ULONG    lang = (Game_language < MAX_NUM_LANGUAGES) ? Game_language : GAME_LANGUAGE_ENGLISH;
+	MR_TEXTURE* src_race = Options_text_textures[OPTION_TEXT_RACE][lang];
+	MR_TEXTURE* dst      = Options_text_textures[OPTION_TEXT_SAVE_FAILED][lang];
+	int h = 14;
+	MR_USHORT   dst_buf[14 * 64];
+	MR_USHORT   dst_pal[16];
+	MR_UBYTE    remap[16];
+	MR_RECT     r;
+	int         x, y, i, j, clear_w;
+	int         dst_u0, dst_rx, dst_ry, dst_rw;
+
+	if (!src_race)
+		return &im_opt_race;
+	if (!s_arcade_glyph_cached || s_arcade_glyph_w <= 0 || s_arcade_glyph_w > 64 || s_arcade_glyph_h != 14)
+		return src_race;
+	if (!dst || dst->te_h < 14 || (((dst->te_tpage_id >> 7) & 3) != 0))
+		return src_race;
+
+	if (dst->te_w > s_orig_arcade_dst_w[lang])
+		s_orig_arcade_dst_w[lang] = dst->te_w;
+	clear_w = (s_orig_arcade_dst_w[lang] > dst->te_w) ? (int)s_orig_arcade_dst_w[lang] : (int)dst->te_w;
+	if (clear_w <= 0 || clear_w > 252 || s_arcade_glyph_w > clear_w)
+		return src_race;
+
+	/* Use active language's RACE CLUT on dst so ARCADE matches START/RACE/OPTIONS/QUIT 1:1 */
+	dst->te_clut_id = src_race->te_clut_id;
+	{
+		MR_RECT cr;
+		cr.x = (MR_SHORT)MR_GET_TEXTURE_CLUT_X(dst);
+		cr.y = (MR_SHORT)MR_GET_TEXTURE_CLUT_Y(dst);
+		cr.w = 16; cr.h = 1;
+		StoreImage(&cr, (MR_ULONG*)dst_pal);
+	}
+
+	remap[0] = 0;
+	for (i = 1; i < 16; i++)
+		{
+		int sr = (int)(s_arcade_src_pal[i] & 31);
+		int sg = (int)((s_arcade_src_pal[i] >> 5) & 31);
+		int sb = (int)((s_arcade_src_pal[i] >> 10) & 31);
+		int best = 1, best_d = 0x7fffffff;
+		for (j = 1; j < 16; j++)
+			{
+			int dr = sr - (int)(dst_pal[j] & 31);
+			int dg = sg - (int)((dst_pal[j] >> 5) & 31);
+			int db = sb - (int)((dst_pal[j] >> 10) & 31);
+			int d = dr * dr + dg * dg + db * db;
+			if (d < best_d) { best_d = d; best = j; }
+			}
+		remap[i] = (MR_UBYTE)best;
+		}
+
+	dst_u0 = (int)dst->te_u0;
+	dst_rx = ((dst->te_tpage_id & 0xf) << 6) + (dst_u0 >> 2);
+	dst_ry = ((dst->te_tpage_id & 0x10) << 4) + (int)dst->te_v0;
+	dst_rw = ((dst_u0 + clear_w + 3) >> 2) - (dst_u0 >> 2);
+	if (dst_rw <= 0 || dst_rw > 64)
+		return src_race;
+
+	memset(dst_buf, 0, sizeof(dst_buf));
+	for (y = 0; y < h; y++)
+		{
+		for (x = 0; x < s_arcade_glyph_w; x++)
+			{
+			MR_UBYTE idx = s_arcade_glyph_4bpp[y * 64 + x];
+			if (idx != 0)
+				{
+				int db = (dst_u0 & 3) + x;
+				int dw = db >> 2;
+				int ds = (db & 3) * 4;
+				if (dw >= 0 && dw < dst_rw)
+					{
+					MR_USHORT word = dst_buf[y * dst_rw + dw];
+					word = (MR_USHORT)((word & ~(0xfu << ds)) | ((MR_USHORT)remap[idx] << ds));
+					dst_buf[y * dst_rw + dw] = word;
+					}
+				}
+			}
+		}
+
+	r.x = (MR_SHORT)dst_rx; r.y = (MR_SHORT)dst_ry; r.w = (MR_SHORT)dst_rw; r.h = (MR_SHORT)h;
+	DrawSync(0);
+	LoadImage(&r, (MR_ULONG*)dst_buf);
+	DrawSync(0);
+
+	dst->te_w  = (MR_UBYTE)s_arcade_glyph_w;
+	dst->te_h  = (MR_UBYTE)h;
+	dst->te_u1 = (MR_UBYTE)(dst->te_u0 + s_arcade_glyph_w);
+	dst->te_u3 = (MR_UBYTE)(dst->te_u0 + s_arcade_glyph_w);
+	dst->te_v2 = (MR_UBYTE)(dst->te_v0 + h);
+	dst->te_v3 = (MR_UBYTE)(dst->te_v0 + h);
+	return dst;
+}
+#endif
+
 MR_VOID	MainOptionsStartup(MR_VOID)
 {
 	MR_TEXTURE*	texture;
@@ -1258,7 +1455,48 @@ MR_VOID	MainOptionsStartup(MR_VOID)
 #ifdef FROGGER_WIN32_PORT
 	{
 		extern void FroggerWin32_SetMuseumSession(int active);
+		extern void FroggerArcade_ShutdownSession(void);
+		extern int  FroggerWin32_GetConfiguredLanguage(void);
+		int cfg_lang        = FroggerWin32_GetConfiguredLanguage();
+		int lang_changed    = ((int)Game_language != cfg_lang);
+		int need_opt_reload = 0;
+
 		FroggerWin32_SetMuseumSession(0);
+		FroggerArcade_ShutdownSession();
+
+		if (lang_changed || !s_arcade_glyph_cached || !s_pond_labels_cached)
+			DrawSync(0);
+		if (lang_changed)
+			{
+			Game_language = (MR_ULONG)cfg_lang;
+			MRLoadResource(Language_res[Game_language]);
+			MRProcessResource(Language_res[Game_language]);
+			MRUnloadResource(Language_res[Game_language]);
+			/* Re-resolve GEN_WAD models (Frogger eyes live in FIX*_VRAM_VLO whose UVs shift per language,
+			 * matching retail LanguageSelectionShutdown in tempopt.c:6263-6270). */
+			if (Game_flags & GAME_FLAG_GEN_WAD_LOADED)
+				{
+				MRUnloadResource(Theme_library[THEME_GEN].tb_full_model_wad_res_id);
+				DeinitialiseModels(0);
+				Game_flags &= ~GAME_FLAG_GEN_WAD_LOADED;
+				}
+			need_opt_reload = 1;
+			}
+		if (!s_arcade_glyph_cached || !s_pond_labels_cached)
+			{
+			MRLoadResource(RES_OPTE_RAM_VLO);
+			MRProcessResource(RES_OPTE_RAM_VLO);
+			MRUnloadResource(RES_OPTE_RAM_VLO);
+			MainOptionsCaptureArcadeGlyphs();
+			OptionsCaptureNativePondLabels();
+			need_opt_reload = 1;
+			}
+		if (need_opt_reload && MR_GET_RESOURCE_ADDR(RES_OPTIONS_WAD) != NULL)
+			{
+			MRLoadResource(Opt_resource_files[Game_language]);
+			MRProcessResource(Opt_resource_files[Game_language]);
+			MRUnloadResource(Opt_resource_files[Game_language]);
+			}
 	}
 	Game_total_players		= 1;
 	Game_total_viewports	= 1;
@@ -1275,21 +1513,26 @@ MR_VOID	MainOptionsStartup(MR_VOID)
 	texture		= Options_text_textures[OPTION_TEXT_START][Game_language];
 	UpdateSpriteDisplay(Start_ptr, texture, (Game_display_width - texture->te_w) >> 1, Game_display_height - MAIN_MENU_Y_OFFSET + 0 + 80);
 
+#ifdef FROGGER_WIN32_PORT
+	/* Slot 1 (+16) is ARCADE, composited natively in 14px 4bpp PS1 VRAM from im_opt_race + im_opt_select_card */
+	texture		= MainOptionsComposeArcadeTexture();
+	UpdateSpriteDisplay(Arcade_ptr, texture, (Game_display_width - texture->te_w) >> 1, Game_display_height - MAIN_MENU_Y_OFFSET + 16 + 80);
+
 	texture		= Options_text_textures[OPTION_TEXT_RACE][Game_language];
-	UpdateSpriteDisplay(Race_ptr, texture, (Game_display_width - texture->te_w) >> 1, Game_display_height - MAIN_MENU_Y_OFFSET + 16 + 80);
+	UpdateSpriteDisplay(Race_ptr, texture, (Game_display_width - texture->te_w) >> 1, Game_display_height - MAIN_MENU_Y_OFFSET + 32 + 80);
 
 	texture		= Options_text_textures[OPTION_TEXT_OPTIONS][Game_language];
-	UpdateSpriteDisplay(Options_ptr, texture, (Game_display_width - texture->te_w) >> 1, Game_display_height - MAIN_MENU_Y_OFFSET + 32 + 80);
+	UpdateSpriteDisplay(Options_ptr, texture, (Game_display_width - texture->te_w) >> 1, Game_display_height - MAIN_MENU_Y_OFFSET + 48 + 80);
 
-#ifdef FROGGER_WIN32_PORT
 	texture		= Options_text_textures[OPTION_TEXT_QUIT][Game_language];
-	UpdateSpriteDisplay(Exit_ptr, texture, (Game_display_width - texture->te_w) >> 1, Game_display_height - MAIN_MENU_Y_OFFSET + 48 + 80);
+	UpdateSpriteDisplay(Exit_ptr, texture, (Game_display_width - texture->te_w) >> 1, Game_display_height - MAIN_MENU_Y_OFFSET + 64 + 80);
 
 	Option_spcore_ptrs[0] = (MR_SP_CORE*)Start_ptr;
-	Option_spcore_ptrs[1] = (MR_SP_CORE*)Race_ptr;
-	Option_spcore_ptrs[2] = (MR_SP_CORE*)Options_ptr;
-	Option_spcore_ptrs[3] = (MR_SP_CORE*)Exit_ptr;
-	Option_spcore_ptrs[4] = NULL;
+	Option_spcore_ptrs[1] = (MR_SP_CORE*)Arcade_ptr;
+	Option_spcore_ptrs[2] = (MR_SP_CORE*)Race_ptr;
+	Option_spcore_ptrs[3] = (MR_SP_CORE*)Options_ptr;
+	Option_spcore_ptrs[4] = (MR_SP_CORE*)Exit_ptr;
+	Option_spcore_ptrs[5] = NULL;
 
 	// Calculate width and height of subtractive poly area
 	width 		= MAX(Options_text_textures[OPTION_TEXT_START][Game_language]->te_w,
@@ -1297,6 +1540,12 @@ MR_VOID	MainOptionsStartup(MR_VOID)
 				  MAX(Options_text_textures[OPTION_TEXT_OPTIONS][Game_language]->te_w,
 				      Options_text_textures[OPTION_TEXT_QUIT][Game_language]->te_w))) + (OPTIONS_CLOUD_BORDER << 1);
 #else
+	texture		= Options_text_textures[OPTION_TEXT_RACE][Game_language];
+	UpdateSpriteDisplay(Race_ptr, texture, (Game_display_width - texture->te_w) >> 1, Game_display_height - MAIN_MENU_Y_OFFSET + 16 + 80);
+
+	texture		= Options_text_textures[OPTION_TEXT_OPTIONS][Game_language];
+	UpdateSpriteDisplay(Options_ptr, texture, (Game_display_width - texture->te_w) >> 1, Game_display_height - MAIN_MENU_Y_OFFSET + 32 + 80);
+
 	Option_spcore_ptrs[0] = (MR_SP_CORE*)Start_ptr;
 	Option_spcore_ptrs[1] = (MR_SP_CORE*)Race_ptr;
 	Option_spcore_ptrs[2] = (MR_SP_CORE*)Options_ptr;
@@ -1325,9 +1574,9 @@ MR_VOID	MainOptionsStartup(MR_VOID)
 		poly_ft4->y1 = (Game_display_height - MAIN_MENU_Y_OFFSET +  0)-OPTIONS_CLOUD_BORDER;
 		poly_ft4->x2 = (Game_display_width-width)>>1;
 #ifdef FROGGER_WIN32_PORT
-		poly_ft4->y2 = (Game_display_height - MAIN_MENU_Y_OFFSET + 48) + Options_text_textures[OPTION_TEXT_QUIT][Game_language]->te_h + 16;
+		poly_ft4->y2 = (Game_display_height - MAIN_MENU_Y_OFFSET + 64) + Options_text_textures[OPTION_TEXT_QUIT][Game_language]->te_h + 16;
 		poly_ft4->x3 = (Game_display_width+width)>>1;
-		poly_ft4->y3 = (Game_display_height - MAIN_MENU_Y_OFFSET + 48) + Options_text_textures[OPTION_TEXT_QUIT][Game_language]->te_h + 16;
+		poly_ft4->y3 = (Game_display_height - MAIN_MENU_Y_OFFSET + 64) + Options_text_textures[OPTION_TEXT_QUIT][Game_language]->te_h + 16;
 #else
 		poly_ft4->y2 = (Game_display_height - MAIN_MENU_Y_OFFSET + 32) + Options_text_textures[OPTION_TEXT_OPTIONS][Game_language]->te_h + 16;
 		poly_ft4->x3 = (Game_display_width+width)>>1;
@@ -1494,6 +1743,9 @@ MR_VOID	MainOptionsUpdate(MR_VOID)
 					if (High_score_view_flyoff_counter--)
 						{
 						Start_ptr->sp_pos.y 	+= 8;
+#ifdef FROGGER_WIN32_PORT
+						Arcade_ptr->sp_pos.y 	+= 8;
+#endif
 						Race_ptr->sp_pos.y 		+= 8;
 						Options_ptr->sp_pos.y 	+= 8;
 #ifdef FROGGER_WIN32_PORT
@@ -1573,6 +1825,9 @@ MR_VOID	MainOptionsUpdate(MR_VOID)
 			if (High_score_view_flyon_counter)
 				{
 				Start_ptr->sp_pos.y 	-= 8;
+#ifdef FROGGER_WIN32_PORT
+				Arcade_ptr->sp_pos.y 	-= 8;
+#endif
 				Race_ptr->sp_pos.y 		-= 8;
 				Options_ptr->sp_pos.y 	-= 8;
 #ifdef FROGGER_WIN32_PORT
@@ -1619,6 +1874,9 @@ MR_VOID	MainOptionsUpdate(MR_VOID)
 			if (High_score_view_flyoff_counter)
 				{
 				Start_ptr->sp_pos.y 	+= 8;
+#ifdef FROGGER_WIN32_PORT
+				Arcade_ptr->sp_pos.y 	+= 8;
+#endif
 				Race_ptr->sp_pos.y 		+= 8;
 				Options_ptr->sp_pos.y 	+= 8;
 #ifdef FROGGER_WIN32_PORT
@@ -1737,10 +1995,14 @@ MR_VOID	MainOptionsUpdate(MR_VOID)
 
 			// Position menu
 			Start_ptr->sp_pos.y 	= Game_display_height - MAIN_MENU_Y_OFFSET +   0 + 90;
+#ifdef FROGGER_WIN32_PORT
+			Arcade_ptr->sp_pos.y 	= Game_display_height - MAIN_MENU_Y_OFFSET +  16 + 90;
+			Race_ptr->sp_pos.y 		= Game_display_height - MAIN_MENU_Y_OFFSET +  32 + 90;
+			Options_ptr->sp_pos.y 	= Game_display_height - MAIN_MENU_Y_OFFSET +  48 + 90;
+			Exit_ptr->sp_pos.y 		= Game_display_height - MAIN_MENU_Y_OFFSET +  64 + 90;
+#else
 			Race_ptr->sp_pos.y 		= Game_display_height - MAIN_MENU_Y_OFFSET +  16 + 90;
 			Options_ptr->sp_pos.y 	= Game_display_height - MAIN_MENU_Y_OFFSET +  32 + 90;
-#ifdef FROGGER_WIN32_PORT
-			Exit_ptr->sp_pos.y 		= Game_display_height - MAIN_MENU_Y_OFFSET +  48 + 90;
 #endif
 
 			// Initialise high score view
@@ -1765,6 +2027,9 @@ MR_VOID	MainOptionsUpdate(MR_VOID)
 			if (High_score_view_flyoff_counter)
 				{
 				Start_ptr->sp_pos.y 	+= 8;
+#ifdef FROGGER_WIN32_PORT
+				Arcade_ptr->sp_pos.y 	+= 8;
+#endif
 				Race_ptr->sp_pos.y 		+= 8;
 				Options_ptr->sp_pos.y 	+= 8;
 #ifdef FROGGER_WIN32_PORT
@@ -1775,6 +2040,9 @@ MR_VOID	MainOptionsUpdate(MR_VOID)
 			if (High_score_view_flyon_counter)
 				{
 				Start_ptr->sp_pos.y 	-= 8;
+#ifdef FROGGER_WIN32_PORT
+				Arcade_ptr->sp_pos.y 	-= 8;
+#endif
 				Race_ptr->sp_pos.y 		-= 8;
 				Options_ptr->sp_pos.y 	-= 8;
 #ifdef FROGGER_WIN32_PORT
@@ -1987,10 +2255,19 @@ MR_VOID	MainOptionsUpdate(MR_VOID)
 		extern int  UI_MouseLeftClicked(void);
 		extern void UI_MouseConsumeClick(void);
 		extern int  UI_MouseHit(float x, float y, float w, float h);
+		extern void PsyX_GetScreenSize(int* screenWidth, int* screenHeight);
 		int lclick = UI_MouseLeftClicked();
+		int win_w = 1280, win_h = 720;
+		PsyX_GetScreenSize(&win_w, &win_h);
+		float s = ((float)win_w / 960.0f < (float)win_h / 540.0f) ? ((float)win_w / 960.0f) : ((float)win_h / 540.0f);
+		float oy = ((float)win_h - 540.0f * s) * 0.5f;
+		float row_step_virt = (Game_display_height > 0 && s > 0.0f) ? ((16.0f / (float)Game_display_height) * (float)win_h / s) : 36.0f;
+		float base_y_virt = (Start_ptr && Game_display_height > 0 && s > 0.0f)
+			? ((((float)Start_ptr->sp_pos.y / (float)Game_display_height) * (float)win_h - oy) / s)
+			: 290.0f;
 		for (int mi = 0; mi < NUM_MAIN_OPTIONS_OPTIONS; mi++)
 			{
-			if (UI_MouseHit(340.0f, 326.0f + (float)mi * 44.0f, 280.0f, 40.0f))
+			if (UI_MouseHit(340.0f, base_y_virt + (float)mi * row_step_virt - 4.0f, 280.0f, row_step_virt))
 				{
 				if ((UI_MouseMoved() || lclick) && Option_number != (MR_ULONG)mi)
 					{
@@ -2083,9 +2360,40 @@ MR_VOID	MainOptionsUpdate(MR_VOID)
 					}
 				break;
 
-			// RACE
-			case 1:
 #ifdef FROGGER_WIN32_PORT
+			// ARCADE (1981 1:1 Remake in 3D on ORG1)
+			case 1:
+				{
+				extern void FroggerArcade_RequestStart(void);
+				if (Game_flags & GAME_FLAG_DEMO_RUNNING)
+					{
+					GameEnd(TRUE);
+					Game_flags &= ~GAME_FLAG_DEMO_RUNNING;
+					Game_flags |= (GAME_FLAG_HUD_SCORE|GAME_FLAG_HUD_TIMER|GAME_FLAG_HUD_HELP|GAME_FLAG_HUD_CHECKPOINTS|GAME_FLAG_HUD_LIVES);
+					MRUnloadResource(Demo_level_table[Num_demo_levels_seen][1]);
+					LoadOptionsResources();
+					LoadGenericWad(0);
+					StopLoadingSfxLoop();
+					}
+				ShutdownOptionsMusic();
+				FroggerArcade_RequestStart();
+				Sel_mode = SEL_MODE_ARCADE;
+				Game_map = LEVEL_ORIGINAL1;
+				Game_total_players   = 1;
+				Game_total_viewports = 1;
+				GameInitialise();
+				for (count=0; count<4; count++)
+					{
+					Frog_player_data[count].fp_port_id = count;
+					}
+				GameUpdateControllers();
+				UpdateControllerInputFlags();
+				Option_page_request = OPTIONS_PAGE_GAME;
+				}
+				break;
+
+			// RACE
+			case 2:
 				if (Game_flags & GAME_FLAG_DEMO_RUNNING)
 					{
 					GameEnd(TRUE);
@@ -2101,7 +2409,51 @@ MR_VOID	MainOptionsUpdate(MR_VOID)
 					}
 				FroggerNetLobbyUI_OpenRaceChooser();
 				break;
+
+			// OPTIONS
+			case 3:
+				// Go on to main options screen
+				High_score_view_delayed_request = OPTIONS_PAGE_OPTIONS;
+
+				if (Game_flags & GAME_FLAG_DEMO_RUNNING)
+					{
+					GameEnd(TRUE);
+					MRUnloadResource(Demo_level_table[Num_demo_levels_seen][1]);
+					LoadOptionsResources();
+					LoadGenericWad(0);
+					}
+				// Start moving camera NOW
+				OptionsCameraMoveToOptions();
+				High_score_view_flyoff_counter 	= OPTIONS_CAMERA_FLYOFF_TIME;
+				High_score_view_flyon_counter  = 0;
+
+				if (Game_flags & GAME_FLAG_DEMO_RUNNING)
+					{	
+					Game_flags &= ~GAME_FLAG_DEMO_RUNNING;
+					Game_flags |= (GAME_FLAG_HUD_SCORE|GAME_FLAG_HUD_TIMER|GAME_FLAG_HUD_HELP|GAME_FLAG_HUD_CHECKPOINTS|GAME_FLAG_HUD_LIVES);
+					Option_page_request 			= High_score_view_delayed_request;
+					High_score_view_delayed_request	= NULL;
+					High_score_view_flyoff_counter 	= 0;
+					MR_COPY_SVEC(&Cameras[0].ca_current_source_ofs, &Cameras[0].ca_next_source_ofs);
+					MR_COPY_SVEC(&Cameras[0].ca_current_target_ofs, &Cameras[0].ca_next_target_ofs);
+					Cameras[0].ca_move_timer = 1;
+					}
+
+				StopLoadingSfxLoop();
+				break;
+
+			// QUIT (Exit to Desktop)
+			case 4:
+				{
+				extern void FroggerWin32_RequestCleanExit(void);
+				ShutdownOptionsMusic();
+				StopLoadingSfxLoop();
+				FroggerWin32_RequestCleanExit();
+				}
+				break;
 #else
+			// RACE
+			case 1:
 #ifndef PSX		// WIN95 Specific code --------------------------------------
 				// Go on to multiplayer mode options ( if WIN95 )
 				High_score_view_delayed_request = OPTIONS_PAGE_MULTIPLAYER_MODE_OPTIONS;
@@ -2164,7 +2516,6 @@ MR_VOID	MainOptionsUpdate(MR_VOID)
 				break;
 
 				goto is_option_from_demo_mode;
-#endif
 
 			// OPTIONS
 			case 2:
@@ -2197,17 +2548,6 @@ MR_VOID	MainOptionsUpdate(MR_VOID)
 
 				StopLoadingSfxLoop();
 				break;
-
-#ifdef FROGGER_WIN32_PORT
-			// QUIT (Exit to Desktop)
-			case 3:
-				{
-				extern void FroggerWin32_RequestCleanExit(void);
-				ShutdownOptionsMusic();
-				StopLoadingSfxLoop();
-				FroggerWin32_RequestCleanExit();
-				}
-				break;
 #endif
 			}
 		}
@@ -2233,6 +2573,9 @@ MR_VOID	MainOptionsShutdown(MR_VOID)
 {
 	// Kill sprites
 	MakeSpriteInvisible(Start_ptr);
+#ifdef FROGGER_WIN32_PORT
+	MakeSpriteInvisible(Arcade_ptr);
+#endif
 	MakeSpriteInvisible(Race_ptr);
 	MakeSpriteInvisible(Options_ptr);
 #ifdef FROGGER_WIN32_PORT
@@ -4739,13 +5082,182 @@ static void opt_compose_pond_label_4bpp(MR_TEXTURE* dst,
 	dst->te_u3 = (MR_UBYTE)(dst->te_u0 + total_w);
 }
 
-static void OptionsPatchNativePondLabels(void)
+static int opt_capture_pond_label_4bpp(const OptPondGlyphSpan* spans, int num_spans,
+                                       MR_UBYTE* out_4bpp, MR_USHORT out_pal[16])
 {
-	static MR_UBYTE s_orig_load_w = 0;
-	static MR_UBYTE s_orig_save_w = 0;
+	MR_USHORT src_buf[14 * 64];
+	MR_USHORT src_pal[16];
+	MR_UBYTE  remap[16];
+	MR_RECT   r;
+	int       k, cx, x, y, i, j, total_w = 0;
 
-	/* Composite native 3D pond labels VIDEO OPTIONS (pad #2) and GAMEPLAY OPTIONS (pad #3)
-	 * directly from unmodified 14px retail OPTE_RAM.VLO sprites already resident in VRAM. */
+	if (!spans || num_spans <= 0 || !spans[0].src)
+		return 0;
+	for (k = 0; k < num_spans; k++)
+		{
+		if (!spans[k].src || spans[k].src->te_h != 14 || (((spans[k].src->te_tpage_id >> 7) & 3) != 0))
+			return 0;
+		if (spans[k].x1 <= spans[k].x0 || spans[k].x1 > (int)spans[k].src->te_w)
+			return 0;
+		total_w += (spans[k].x1 - spans[k].x0) + spans[k].gap;
+		}
+	if (total_w <= 0 || total_w > 252)
+		return 0;
+
+	/* Reference CLUT from spans[0].src */
+	{
+		MR_RECT cr;
+		cr.x = (MR_SHORT)MR_GET_TEXTURE_CLUT_X(spans[0].src);
+		cr.y = (MR_SHORT)MR_GET_TEXTURE_CLUT_Y(spans[0].src);
+		cr.w = 16; cr.h = 1;
+		StoreImage(&cr, (MR_ULONG*)out_pal);
+	}
+
+	memset(out_4bpp, 0, 14 * 256);
+	cx = 0;
+	for (k = 0; k < num_spans; k++)
+		{
+		const MR_TEXTURE* s = spans[k].src;
+		int src_u0 = (int)s->te_u0;
+		int src_rx = ((s->te_tpage_id & 0xf) << 6) + (src_u0 >> 2);
+		int src_ry = ((s->te_tpage_id & 0x10) << 4) + (int)s->te_v0;
+		int src_rw = ((src_u0 + (int)s->te_w + 3) >> 2) - (src_u0 >> 2);
+		if (src_rw <= 0 || src_rw > 64) return 0;
+
+		{
+			MR_RECT cr;
+			cr.x = (MR_SHORT)MR_GET_TEXTURE_CLUT_X(s);
+			cr.y = (MR_SHORT)MR_GET_TEXTURE_CLUT_Y(s);
+			cr.w = 16; cr.h = 1;
+			StoreImage(&cr, (MR_ULONG*)src_pal);
+			remap[0] = 0;
+			for (i = 1; i < 16; i++)
+				{
+				int sr = (int)(src_pal[i] & 31);
+				int sg = (int)((src_pal[i] >> 5) & 31);
+				int sb = (int)((src_pal[i] >> 10) & 31);
+				int best = 1, best_d = 0x7fffffff;
+				for (j = 1; j < 16; j++)
+					{
+					int dr = sr - (int)(out_pal[j] & 31);
+					int dg = sg - (int)((out_pal[j] >> 5) & 31);
+					int db = sb - (int)((out_pal[j] >> 10) & 31);
+					int d = dr * dr + dg * dg + db * db;
+					if (d < best_d) { best_d = d; best = j; }
+					}
+				remap[i] = (MR_UBYTE)best;
+				}
+		}
+
+		r.x = (MR_SHORT)src_rx; r.y = (MR_SHORT)src_ry; r.w = (MR_SHORT)src_rw; r.h = 14;
+		StoreImage(&r, (MR_ULONG*)src_buf);
+		for (y = 0; y < 14; y++)
+			{
+			for (x = spans[k].x0; x < spans[k].x1; x++)
+				{
+				int sb = (src_u0 & 3) + x;
+				MR_UBYTE idx = (MR_UBYTE)((src_buf[y * src_rw + (sb >> 2)] >> ((sb & 3) * 4)) & 0xfu);
+				int dx = cx + (x - spans[k].x0);
+				if (idx != 0 && dx >= 0 && dx < 256)
+					out_4bpp[y * 256 + dx] = remap[idx];
+				}
+			}
+		cx += (spans[k].x1 - spans[k].x0) + spans[k].gap;
+		}
+	return total_w;
+}
+
+static void opt_upload_cached_pond_label_4bpp(MR_TEXTURE* dst, const MR_UBYTE* src_4bpp,
+                                              const MR_USHORT src_pal[16], int total_w,
+                                              MR_UBYTE* orig_w_cache)
+{
+	MR_USHORT dst_buf[14 * 64];
+	MR_USHORT dst_pal[16];
+	MR_UBYTE  remap[16];
+	MR_RECT   r;
+	int       x, y, i, j, clear_w;
+	int       dst_u0, dst_rx, dst_ry, dst_rw;
+
+	if (!dst || !src_4bpp || total_w <= 0 || total_w > 252)
+		return;
+	if (dst->te_h < 12 || (((dst->te_tpage_id >> 7) & 3) != 0))
+		return;
+	int copy_h = (dst->te_h < 14) ? (int)dst->te_h : 14;
+
+	if (dst->te_w > *orig_w_cache)
+		*orig_w_cache = dst->te_w;
+	clear_w = (*orig_w_cache > dst->te_w) ? (int)*orig_w_cache : (int)dst->te_w;
+	if (clear_w <= 0 || clear_w > 252 || total_w > clear_w)
+		return;
+
+	dst_u0 = (int)dst->te_u0;
+	dst_rx = ((dst->te_tpage_id & 0xf) << 6) + (dst_u0 >> 2);
+	dst_ry = ((dst->te_tpage_id & 0x10) << 4) + (int)dst->te_v0;
+	dst_rw = ((dst_u0 + clear_w + 3) >> 2) - (dst_u0 >> 2);
+	if (dst_rw <= 0 || dst_rw > 64)
+		return;
+
+	{
+		MR_RECT cr;
+		cr.x = (MR_SHORT)MR_GET_TEXTURE_CLUT_X(dst);
+		cr.y = (MR_SHORT)MR_GET_TEXTURE_CLUT_Y(dst);
+		cr.w = 16; cr.h = 1;
+		StoreImage(&cr, (MR_ULONG*)dst_pal);
+		remap[0] = 0;
+		for (i = 1; i < 16; i++)
+			{
+			int sr = (int)(src_pal[i] & 31);
+			int sg = (int)((src_pal[i] >> 5) & 31);
+			int sb = (int)((src_pal[i] >> 10) & 31);
+			int best = 1, best_d = 0x7fffffff;
+			for (j = 1; j < 16; j++)
+				{
+				int dr = sr - (int)(dst_pal[j] & 31);
+				int dg = sg - (int)((dst_pal[j] >> 5) & 31);
+				int db = sb - (int)((dst_pal[j] >> 10) & 31);
+				int d = dr * dr + dg * dg + db * db;
+				if (d < best_d) { best_d = d; best = j; }
+				}
+			remap[i] = (MR_UBYTE)best;
+			}
+	}
+
+	memset(dst_buf, 0, sizeof(dst_buf));
+	for (y = 0; y < copy_h; y++)
+		{
+		for (x = 0; x < total_w; x++)
+			{
+			MR_UBYTE idx = src_4bpp[y * 256 + x];
+			if (idx != 0)
+				{
+				int db = (dst_u0 & 3) + x;
+				int dw = db >> 2;
+				int ds = (db & 3) * 4;
+				if (dw >= 0 && dw < dst_rw)
+					{
+					MR_USHORT word = dst_buf[y * dst_rw + dw];
+					word = (MR_USHORT)((word & ~(0xfu << ds)) | ((MR_USHORT)remap[idx] << ds));
+					dst_buf[y * dst_rw + dw] = word;
+					}
+				}
+			}
+		}
+
+	r.x = (MR_SHORT)dst_rx; r.y = (MR_SHORT)dst_ry; r.w = (MR_SHORT)dst_rw; r.h = (MR_SHORT)copy_h;
+	DrawSync(0);
+	LoadImage(&r, (MR_ULONG*)dst_buf);
+	DrawSync(0);
+
+	dst->te_w  = (MR_UBYTE)total_w;
+	dst->te_h  = (MR_UBYTE)copy_h;
+	dst->te_u1 = (MR_UBYTE)(dst->te_u0 + total_w);
+	dst->te_u3 = (MR_UBYTE)(dst->te_u0 + total_w);
+	dst->te_v2 = (MR_UBYTE)(dst->te_v0 + copy_h);
+	dst->te_v3 = (MR_UBYTE)(dst->te_v0 + copy_h);
+}
+
+static void OptionsCaptureNativePondLabels(void)
+{
 	static const OptPondGlyphSpan k_video_spans[] = {
 		{ &im_opt_view_hs,      1,  12,  1 }, /* V */
 		{ &im_opt_view_hs,     13,  16,  1 }, /* I */
@@ -4765,16 +5277,32 @@ static void OptionsPatchNativePondLabels(void)
 		{ &im_opt_format2,     28,  38,  9 }, /* Y + space */
 		{ &im_opt_return,     102, 171,  0 }, /* OPTIONS */
 	};
-
-	if (Game_language != GAME_LANGUAGE_ENGLISH)
+	if (s_pond_labels_cached)
 		return;
+	s_pond_video_w    = opt_capture_pond_label_4bpp(k_video_spans,
+	                        (int)(sizeof(k_video_spans) / sizeof(k_video_spans[0])),
+	                        s_pond_video_4bpp, s_pond_video_pal);
+	s_pond_gameplay_w = opt_capture_pond_label_4bpp(k_gameplay_spans,
+	                        (int)(sizeof(k_gameplay_spans) / sizeof(k_gameplay_spans[0])),
+	                        s_pond_gameplay_4bpp, s_pond_gameplay_pal);
+	if (s_pond_video_w > 0 && s_pond_gameplay_w > 0)
+		s_pond_labels_cached = 1;
+}
 
-	opt_compose_pond_label_4bpp(&im_opt_load_hs, k_video_spans,
-	                            (int)(sizeof(k_video_spans) / sizeof(k_video_spans[0])),
-	                            &s_orig_load_w);
-	opt_compose_pond_label_4bpp(&im_opt_save_hs, k_gameplay_spans,
-	                            (int)(sizeof(k_gameplay_spans) / sizeof(k_gameplay_spans[0])),
-	                            &s_orig_save_w);
+static void OptionsPatchNativePondLabels(void)
+{
+	static MR_UBYTE s_orig_load_w[MAX_NUM_LANGUAGES] = { 0 };
+	static MR_UBYTE s_orig_save_w[MAX_NUM_LANGUAGES] = { 0 };
+	MR_ULONG lang = (Game_language < MAX_NUM_LANGUAGES) ? Game_language : GAME_LANGUAGE_ENGLISH;
+
+	if (!s_pond_labels_cached)
+		return;
+	opt_upload_cached_pond_label_4bpp(Options_title_textures[lang][2],
+	                                  s_pond_video_4bpp, s_pond_video_pal, s_pond_video_w,
+	                                  &s_orig_load_w[lang]);
+	opt_upload_cached_pond_label_4bpp(Options_title_textures[lang][3],
+	                                  s_pond_gameplay_4bpp, s_pond_gameplay_pal, s_pond_gameplay_w,
+	                                  &s_orig_save_w[lang]);
 }
 #endif
 

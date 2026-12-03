@@ -15,6 +15,12 @@ typedef enum {
 } FroggerDifficulty;
 
 typedef enum {
+    FROGGER_DISC_REGION_USA = 0, /* NTSC-U SLUS_005.06 (Build 71) */
+    FROGGER_DISC_REGION_PAL = 1, /* EUR    SLES_007.04 (Build 75) */
+    FROGGER_DISC_REGION_JPN = 2  /* NTSC-J SLPS_013.99 (Build 80) */
+} FroggerDiscRegion;
+
+typedef enum {
     FROGGER_CONTENT_VANILLA  = 0, /* Purist retail progression & entities */
     FROGGER_CONTENT_RESTORED = 1  /* Restored fixes, backgrounds, bonus nodes, ARN zone */
 } FroggerContentMode;
@@ -54,6 +60,7 @@ typedef struct {
     int   starting_lives;        /* 3, 5, or 7 */
     int   difficulty;            /* FroggerDifficulty */
     int   content_mode;          /* FroggerContentMode */
+    int   language;              /* 0=English, 1=Italian, 2=German, 3=French, 4=Spanish */
 
     /* Debug / Dev Tools */
     int   debug_overlay;         /* F1 toggles mapdebug overlay */
@@ -92,6 +99,11 @@ void FroggerConfig_Load(const char* ini_path);
 void FroggerConfig_Save(const char* ini_path);
 void FroggerConfig_SaveFrom(const char* ini_path, const FroggerConfig* src);
 void FroggerConfig_ApplyRuntime(void);
+
+int         FroggerWin32_GetDiscRegion(void);
+const char* FroggerWin32_GetDiscRegionName(void);
+int         FroggerWin32_GetConfiguredLanguage(void);
+unsigned long FroggerWin32_RemapDiscResourceId(unsigned long raw_id);
 
 #ifdef __cplusplus
 }

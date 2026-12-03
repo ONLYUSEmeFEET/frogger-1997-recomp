@@ -767,22 +767,31 @@ MR_VOID	MRProcessResource(MR_ULONG pr_resource_id)
 			// Process each embedded resource until we reach the end of the list
 			while (pr_resgroup_ptr->rg_resource_id != -1)
 				{
+#ifdef FROGGER_WIN32_PORT
+				extern MR_ULONG FroggerWin32_RemapDiscResourceId(MR_ULONG raw_id);
+				MR_ULONG res_id = FroggerWin32_RemapDiscResourceId((MR_ULONG)pr_resgroup_ptr->rg_resource_id);
+#else
+				MR_ULONG res_id = (MR_ULONG)pr_resgroup_ptr->rg_resource_id;
+#endif
 				pr_byte_memory_ptr += sizeof(MR_RESGROUP);
 	
-				pr_resproc_ptr = &MRResource_callbacks[pr_resgroup_ptr->rg_type_id];
-		
-				MRResource_base.rb_resource_info[pr_resgroup_ptr->rg_resource_id].ri_address = (MR_ULONG*)pr_byte_memory_ptr;
-		
-				// If the embedded resource isn't a manually depacked file, then we can process its callback..
-				if (!(MRResource_base.rb_resource_info[pr_resgroup_ptr->rg_resource_id].ri_flags & MR_RES_TYPE_DEPACK_MANUAL))
+				if (res_id < (MR_ULONG)MRResource_base.rb_resource_count)
 					{
-					// The callback for this type has to be active
-					MR_ASSERT(pr_resproc_ptr->rp_active == TRUE);
-				
-					// But it can be NULL, in which case there is no callback routine
-					if (pr_resproc_ptr->rp_callback)
+					pr_resproc_ptr = &MRResource_callbacks[pr_resgroup_ptr->rg_type_id];
+		
+					MRResource_base.rb_resource_info[res_id].ri_address = (MR_ULONG*)pr_byte_memory_ptr;
+		
+					// If the embedded resource isn't a manually depacked file, then we can process its callback..
+					if (!(MRResource_base.rb_resource_info[res_id].ri_flags & MR_RES_TYPE_DEPACK_MANUAL))
 						{
-						(pr_resproc_ptr->rp_callback)(pr_resgroup_ptr->rg_resource_id, (MR_ULONG*)pr_byte_memory_ptr, MRResource_base.rb_resource_info[pr_resgroup_ptr->rg_resource_id].ri_file_size);
+						// The callback for this type has to be active
+						MR_ASSERT(pr_resproc_ptr->rp_active == TRUE);
+				
+						// But it can be NULL, in which case there is no callback routine
+						if (pr_resproc_ptr->rp_callback)
+							{
+							(pr_resproc_ptr->rp_callback)(res_id, (MR_ULONG*)pr_byte_memory_ptr, MRResource_base.rb_resource_info[res_id].ri_file_size);
+							}
 						}
 					}
 		
@@ -866,10 +875,17 @@ MR_VOID	MRUnloadResource(MR_ULONG ur_resource_id)
 		// Process each embedded resource until we reach the end of the list
 		while (ur_resgroup_ptr->rg_resource_id != -1)
 			{
+#ifdef FROGGER_WIN32_PORT
+			extern MR_ULONG FroggerWin32_RemapDiscResourceId(MR_ULONG raw_id);
+			MR_ULONG res_id = FroggerWin32_RemapDiscResourceId((MR_ULONG)ur_resgroup_ptr->rg_resource_id);
+#else
+			MR_ULONG res_id = (MR_ULONG)ur_resgroup_ptr->rg_resource_id;
+#endif
 			ur_byte_memory_ptr += sizeof(MR_RESGROUP);
 
 			// Clear the memory pointer for this embedded resource
-			MRResource_base.rb_resource_info[ur_resgroup_ptr->rg_resource_id].ri_address = NULL;			
+			if (res_id < (MR_ULONG)MRResource_base.rb_resource_count)
+				MRResource_base.rb_resource_info[res_id].ri_address = NULL;			
 
 			// Point to the next group link in this group
 			ur_byte_memory_ptr += MR_WORD_ALIGN(ur_resgroup_ptr->rg_size);
@@ -1296,22 +1312,31 @@ MR_VOID	MRAllocPackedResource(MR_ULONG ap_resource_id)
 		// Process each embedded resource until we reach the end of the list
 		while (ap_resgroup_ptr->rg_resource_id != -1)
 			{
+#ifdef FROGGER_WIN32_PORT
+			extern MR_ULONG FroggerWin32_RemapDiscResourceId(MR_ULONG raw_id);
+			MR_ULONG res_id = FroggerWin32_RemapDiscResourceId((MR_ULONG)ap_resgroup_ptr->rg_resource_id);
+#else
+			MR_ULONG res_id = (MR_ULONG)ap_resgroup_ptr->rg_resource_id;
+#endif
 			ap_byte_memory_ptr += sizeof(MR_RESGROUP);
 
-			ap_resproc_ptr = &MRResource_callbacks[ap_resgroup_ptr->rg_type_id];
-	
-			MRResource_base.rb_resource_info[ap_resgroup_ptr->rg_resource_id].ri_address = (MR_ULONG*)ap_byte_memory_ptr;
-	
-			// If the embedded resource isn't a manually depacked file, then we can process its callback..
-			if (!(MRResource_base.rb_resource_info[ap_resgroup_ptr->rg_resource_id].ri_flags & MR_RES_TYPE_DEPACK_MANUAL))
+			if (res_id < (MR_ULONG)MRResource_base.rb_resource_count)
 				{
-				// The callback for this type has to be active
-				MR_ASSERT(ap_resproc_ptr->rp_active == TRUE);
-			
-				// But it can be NULL, in which case there is no callback routine
-				if (ap_resproc_ptr->rp_callback)
+				ap_resproc_ptr = &MRResource_callbacks[ap_resgroup_ptr->rg_type_id];
+	
+				MRResource_base.rb_resource_info[res_id].ri_address = (MR_ULONG*)ap_byte_memory_ptr;
+	
+				// If the embedded resource isn't a manually depacked file, then we can process its callback..
+				if (!(MRResource_base.rb_resource_info[res_id].ri_flags & MR_RES_TYPE_DEPACK_MANUAL))
 					{
-					(ap_resproc_ptr->rp_callback)(ap_resgroup_ptr->rg_resource_id, (MR_ULONG*)ap_byte_memory_ptr, MRResource_base.rb_resource_info[ap_resgroup_ptr->rg_resource_id].ri_file_size);
+					// The callback for this type has to be active
+					MR_ASSERT(ap_resproc_ptr->rp_active == TRUE);
+			
+					// But it can be NULL, in which case there is no callback routine
+					if (ap_resproc_ptr->rp_callback)
+						{
+						(ap_resproc_ptr->rp_callback)(res_id, (MR_ULONG*)ap_byte_memory_ptr, MRResource_base.rb_resource_info[res_id].ri_file_size);
+						}
 					}
 				}
 	
@@ -1382,15 +1407,24 @@ MR_VOID	MRFreePackedResource(MR_ULONG fp_resource_id)
 		// Process each embedded resource until we reach the end of the list
 		while (fp_resgroup_ptr->rg_resource_id != -1)
 			{
+#ifdef FROGGER_WIN32_PORT
+			extern MR_ULONG FroggerWin32_RemapDiscResourceId(MR_ULONG raw_id);
+			MR_ULONG res_id = FroggerWin32_RemapDiscResourceId((MR_ULONG)fp_resgroup_ptr->rg_resource_id);
+#else
+			MR_ULONG res_id = (MR_ULONG)fp_resgroup_ptr->rg_resource_id;
+#endif
 			fp_byte_memory_ptr += sizeof(MR_RESGROUP);
 		
-			// All files within a group should have a depacked address of NULL. If this isn't NULL then it means our
-			// manually depacked group had manually depacked files within it that haven't had MRFreePackedResource()
-			// called for them..
-			MR_ASSERT(MRResource_base.rb_resource_info[fp_resgroup_ptr->rg_resource_id].ri_depacked_address == NULL);
+			if (res_id < (MR_ULONG)MRResource_base.rb_resource_count)
+				{
+				// All files within a group should have a depacked address of NULL. If this isn't NULL then it means our
+				// manually depacked group had manually depacked files within it that haven't had MRFreePackedResource()
+				// called for them..
+				MR_ASSERT(MRResource_base.rb_resource_info[res_id].ri_depacked_address == NULL);
 
-			// Clear the memory pointer for this embedded resource
-			MRResource_base.rb_resource_info[fp_resgroup_ptr->rg_resource_id].ri_address = NULL;			
+				// Clear the memory pointer for this embedded resource
+				MRResource_base.rb_resource_info[res_id].ri_address = NULL;			
+				}
 
 			// Point to the next group link in this group
 			fp_byte_memory_ptr += MR_WORD_ALIGN(fp_resgroup_ptr->rg_size);

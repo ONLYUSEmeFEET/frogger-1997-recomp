@@ -412,8 +412,17 @@ MR_VOID	InitialiseMap(MR_VOID)
 		}
 	
 	// Load and process theme model WAD. (These are now Level based.)
+#ifdef FROGGER_WIN32_PORT
+	{
+		extern int FroggerArcade_IsActive(void);
+		MR_ULONG wad_id = FroggerArcade_IsActive() ? RES_THEME_ORG_WAD : Map_book->mb_model_wad_res_id;
+		MRLoadResource(wad_id);
+		MRProcessResource(wad_id);
+	}
+#else
 	MRLoadResource(Map_book->mb_model_wad_res_id);
 	MRProcessResource(Map_book->mb_model_wad_res_id);
+#endif
 
 	// GROUP_HEADER: store globals
 	Map_group_header = (GROUP_HEADER*)Map_graphical_header->gh_group_header;
