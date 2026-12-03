@@ -65,7 +65,8 @@ High-FPS Interpolation • True 16:9 Widescreen • 4-Player Local & TCP/IP Netw
 - **Custom Mod Packs (`mods/frogs/<pack>/`)** – Drop a PNG skin, Wavefront `.obj` mesh, or native PS1 `.mof`/`.xmr` into `mods/frogs/` to play as custom models locally or over Network Race.
 
 ### Quality of Life, Saves & Toggleable Restored Mode
-- **Atomic Crash-Safe Saves (`saves/frogger.sav`)** – Auto-saves atomically on every level completion, zone/level unlock, and high score, plus a best-effort emergency save in the Win32 crash handler.
+- **Native PS1 Disc Audio & FMV Playback** – Streams all original PlayStation 1 XA-ADPCM music tracks (`L_TUNES1..5.STR`) and MDEC v2 `.STR` FMV cutscenes (`HASLOGO.STR`, `INTRO.STR`, `OUTRO.STR`, `CREDITS.STR`) directly from your `.bin` disc image with zero external WAV or video files required. Toggle **Skip FMV** in **Options -> Gameplay & Saves** (or in RecompLauncher) to watch or skip cutscenes.
+- **Atomic Crash-Safe Saves (`saves/frogger.sav`)** – Auto-saves atomically on every level completion, zone/level unlock, and high score, plus a best-effort emergency save in the Win32 crash handler (with full RecompLauncher Cloud Saves, 240p ReShade Looks, and Big Picture fullscreen support).
 - **Japanese PS1 Options** – Configurable starting lives (`3 / 5 / 7`) and difficulty (`Easy` with no timeout deaths / `Normal` / `Hard`).
 - **Vanilla Default + Toggleable Restored Content** – Ships in **Vanilla (`content_mode = 0`)** by default. Toggle **Restored Mode** (`F9` or Gameplay Options) to unlock Single-Player Arcade conversions of multiplayer arenas underneath Jungle, the Caves firefly light fix, and unused completion music.
 - **Read-Only Bonus & Archive Museum** – 3-tab archive viewer (**Archive Gallery**, **3D Model Viewer**, **Dev Timeline**) when optional user-supplied archive files are present under `mods/museum/`.

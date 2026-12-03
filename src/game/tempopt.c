@@ -957,11 +957,12 @@ MR_VOID	HasbroLogoUpdate(MR_VOID)
 #ifdef FROGGER_WIN32_PORT
 	{
 	extern int FroggerWin32_SkipFMV(void);
-	if (FroggerWin32_SkipFMV())
+	if (!FroggerWin32_SkipFMV())
 		{
-		Option_page_request = OPTIONS_PAGE_INTRO;
-		return;
+		fmv_skipped = Play_stream(STR_HASBRO_LOGO);
 		}
+	Option_page_request = OPTIONS_PAGE_INTRO;
+	return;
 	}
 #endif
 	
@@ -1128,8 +1129,11 @@ MR_VOID	IntroStartup(MR_VOID)
 #ifdef FROGGER_WIN32_PORT
 	{
 	extern int FroggerWin32_SkipFMV(void);
-	if (FroggerWin32_SkipFMV())
-		return;
+	if (!FroggerWin32_SkipFMV())
+		{
+		Play_stream(STR_INTRO);
+		}
+	return;
 	}
 #endif
 
@@ -4508,12 +4512,13 @@ MR_VOID	OutroUpdate(MR_VOID)
 #ifdef FROGGER_WIN32_PORT
 	{
 	extern int FroggerWin32_SkipFMV(void);
-	if (FroggerWin32_SkipFMV())
+	StopLoadingSfxLoop();
+	if (!FroggerWin32_SkipFMV())
 		{
-		StopLoadingSfxLoop();
-		Option_page_request = OPTIONS_PAGE_CREDITS;
-		return;
+		Play_stream(STR_OUTRO);
 		}
+	Option_page_request = OPTIONS_PAGE_CREDITS;
+	return;
 	}
 #endif
 

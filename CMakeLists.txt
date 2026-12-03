@@ -186,6 +186,7 @@ set(FROGGER_WIN32_SRCS
     src/win32/embedded_binaries.c
     src/win32/libsnd_shim.c
     src/win32/audio_xa_wav.c
+    src/win32/fmv_str.c
     src/win32/vfs_mods.c
     src/win32/psyq_compat.c
     src/win32/input_remap.c

@@ -1476,6 +1476,20 @@ int main(int argc, char** argv) {
         } else if (strcmp(argv[i], "--save") == 0 && i + 1 < argc) {
             strncpy(g_frogger_cfg.save_file, argv[++i], sizeof(g_frogger_cfg.save_file) - 1);
             g_frogger_cfg.save_file[sizeof(g_frogger_cfg.save_file) - 1] = '\0';
+        } else if (strcmp(argv[i], "--test-fmv") == 0 && i + 3 < argc) {
+            extern int FroggerFMV_DumpFrameBMP(const char* filename, int target_frame, const char* out_bmp_path);
+            const char* fmv_name = argv[++i];
+            int fmv_frame = atoi(argv[++i]);
+            const char* out_bmp = argv[++i];
+            return FroggerFMV_DumpFrameBMP(fmv_name, fmv_frame, out_bmp);
+        }
+    }
+
+    /* RecompLauncher Big Picture mode: auto-launch in Borderless Fullscreen unless CLI overrode */
+    if (!s_cli_disp_override && !FroggerWin32_IsAutomatedQA()) {
+        const char* rl_mode = getenv("RECOMPLAUNCHER_MODE");
+        if (rl_mode && strcmp(rl_mode, "bigpicture") == 0) {
+            g_frogger_cfg.fullscreen = 1;
         }
     }
 

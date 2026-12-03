@@ -55,6 +55,7 @@ screenshot/
 .idea/
 .agents/
 specs/
+developer-docs.md
 __pycache__/
 *.pyc
 .DS_Store

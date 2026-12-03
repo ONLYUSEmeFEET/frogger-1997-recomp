@@ -829,6 +829,18 @@ CREDIT_RUNTIME_MODEL	Credits_runtime_models[CREDITS_MAX_NUM_MODELS_ON_SCREEN];
 
 MR_VOID	CreditsStartup(MR_VOID)
 {
+#ifdef FROGGER_WIN32_PORT
+	{
+	extern int FroggerWin32_SkipFMV(void);
+	StopLoadingSfxLoop();
+	if (!FroggerWin32_SkipFMV())
+		{
+		Play_stream(STR_CREDITS);
+		}
+	Game_flags &= ~GAME_FLAG_NO_PAUSE_ALLOWED;
+	return;
+	}
+#endif
 
 #ifdef	PSX
 	// Stop sfx loading loop

@@ -77,8 +77,20 @@ MR_BOOL	Play_stream(MR_ULONG	ps_stream_id)
 	MR_BOOL		ps_quit = FALSE;
 
 #ifdef FROGGER_WIN32_PORT
-	(void)ps_stream_id;
-	return FALSE;
+	{
+	extern int FroggerWin32_SkipFMV(void);
+	extern int FroggerWin32_IsAutomatedQA(void);
+	extern int FroggerFMV_PlayStream(const char* filename, int expected_w, int expected_h, int max_frames);
+	if (FroggerWin32_SkipFMV() || FroggerWin32_IsAutomatedQA())
+		return FALSE;
+	if (ps_stream_id == 0 || ps_stream_id >= (sizeof(str_info) / sizeof(str_info[0])))
+		return FALSE;
+	str_video = &str_info[ps_stream_id];
+	return FroggerFMV_PlayStream(str_video->str_filename,
+								 (int)str_video->str_width,
+								 (int)str_video->str_height,
+								 (int)str_video->str_numframes) ? TRUE : FALSE;
+	}
 #endif
 
 #ifdef	PSX_CD_STREAMS

@@ -14,12 +14,27 @@
       ],
       "check": {
         "iso9660": "FROGPSX.MWD"
-      }
+      },
+      "dumps": [
+        {
+          "name": "USA (SLUS-00506)",
+          "size": 253884288,
+          "crc32": "476eb320"
+        }
+      ]
     }
   ],
   "start": {
     "program": ["frogger.exe"],
     "args": ["--disc", "{input:game}"]
+  },
+  "saves": [
+    "{install}/saves",
+    "{install}/frogger.ini"
+  ],
+  "looks": {
+    "graphics": "opengl",
+    "lines": 240
   },
   "config": [
     {
@@ -28,7 +43,42 @@
       "file": [
         { "path": "{install}/frogger.ini" }
       ],
-      "game_path": "Paths/disc_image"
+      "game_path": "Paths/disc_image",
+      "new": {
+        "Display/window_width": "1280",
+        "Display/window_height": "720",
+        "Display/display_monitor": "0",
+        "Display/fullscreen": "0",
+        "Display/vsync": "1",
+        "Display/widescreen": "1",
+        "Display/pgxp_zbuffer": "0",
+        "Display/pgxp_texcorr": "0",
+        "Display/bilinear_filter": "1",
+        "Display/camera_distance_scale": "1.40",
+        "Display/retro_center_camera": "0",
+        "Graphics/msaa_samples": "0",
+        "Graphics/water_reflections": "0",
+        "Graphics/dynamic_lights": "0",
+        "Graphics/bloom": "0",
+        "Graphics/soft_shadows": "0",
+        "Graphics/hd_textures": "0",
+        "Audio/music_volume": "3",
+        "Audio/sfx_volume": "5",
+        "Gameplay/logic_hz": "30",
+        "Gameplay/interpolate_frames": "1",
+        "Gameplay/target_render_fps": "60",
+        "Gameplay/starting_lives": "3",
+        "Gameplay/difficulty": "1",
+        "Gameplay/content_mode": "0",
+        "Gameplay/skip_fmv": "1",
+        "Paths/pc_disc_image": "",
+        "Paths/ost_dir": "",
+        "Paths/mods_dir": "mods",
+        "Paths/save_file": "saves/frogger.sav",
+        "Network/net_player_name": "PLAYER",
+        "Network/net_last_ip": "127.0.0.1",
+        "Network/net_port": "2302"
+      }
     }
   ],
   "folders": {
@@ -125,6 +175,16 @@
         { "label": "Enhanced HD (All On)", "set": { "Graphics/msaa_samples": "4", "Graphics/water_reflections": "1", "Graphics/dynamic_lights": "1", "Graphics/bloom": "1", "Graphics/soft_shadows": "1" } }
       ],
       "defaults": { "Graphics/msaa_samples": "0", "Graphics/water_reflections": "0", "Graphics/dynamic_lights": "0", "Graphics/bloom": "0", "Graphics/soft_shadows": "0" }
+    },
+    {
+      "id": "skip_fmv",
+      "label": "FMV Cutscenes",
+      "help": "Play or skip the original PlayStation 1 Hasbro logo, intro, outro, and credits movies.",
+      "choices": [
+        { "label": "Skip FMVs (Fast Boot)", "set": { "Gameplay/skip_fmv": "1" } },
+        { "label": "Play FMV Cutscenes", "set": { "Gameplay/skip_fmv": "0" } }
+      ],
+      "defaults": { "Gameplay/skip_fmv": "1" }
     },
     {
       "id": "vsync",
