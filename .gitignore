@@ -42,6 +42,7 @@ third_party/openal-soft/
 
 # User saves, runtime logs, crash dumps, and raw screenshot captures
 saves/
+exports/
 *.sav
 *.sav.tmp
 *.log

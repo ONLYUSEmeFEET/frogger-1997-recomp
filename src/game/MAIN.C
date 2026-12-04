@@ -245,7 +245,15 @@ MR_VOID	main(MR_VOID)
 		extern void FroggerNetLobbyUI_OpenFromCLI(int initial_map_id);
 		extern int  FroggerArcade_HasBootFlag(void);
 		extern void FroggerArcade_RequestStart(void);
+		extern int  FroggerWin32_HasExportModelsFlag(void);
+		extern int  FrogCustom_ExportAllBuiltins(void);
+		extern void FroggerWin32_RequestCleanExit(void);
 		int boot_map = FroggerWin32_GetBootMapId();
+		if (FroggerWin32_HasExportModelsFlag())
+			{
+			FrogCustom_ExportAllBuiltins();
+			FroggerWin32_RequestCleanExit();
+			}
 		if (FroggerArcade_HasBootFlag())
 			{
 			FroggerArcade_RequestStart();

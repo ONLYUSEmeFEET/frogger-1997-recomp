@@ -17,6 +17,9 @@
 #include "library.h"
 #include "mapload.h"
 #include <ctype.h>
+#ifdef _WIN32
+#include <direct.h>
+#endif
 #include <math.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -60,7 +63,9 @@ static const char* const k_builtin_names[FROG_CUSTOM_NUM_BUILTINS] = {
     "BULLDOZER",
     "BLUE CAR",
     "PURPLE CAR",
-    "ORANGE CAR"
+    "ORANGE CAR",
+    "JUNGLE MONKEY",
+    "BOW WOW (DOG)"
 };
 
 typedef struct {
@@ -136,6 +141,12 @@ void FrogCustom_SetDefaultCfg(FroggerFrogCustomCfg* cfg) {
     cfg->r           = 64;
     cfg->g           = 200;
     cfg->b           = 48;
+    cfg->stripe_r    = 255;
+    cfg->stripe_g    = 96;
+    cfg->stripe_b    = 0;
+    cfg->feet_r      = 200;
+    cfg->feet_g      = 164;
+    cfg->feet_b      = 94;
     cfg->model_id    = FROG_MODEL_CLASSIC;
     cfg->mod_name[0] = '\0';
 }
@@ -154,18 +165,22 @@ void FrogCustom_SanitizeModName(const char* src, char dst[FROG_CUSTOM_MOD_NAME_L
     dst[j] = '\0';
 }
 
+int FrogCustom_IsBuiltInHidden(int model_id) {
+    return (model_id == FROG_MODEL_SCORPION) ? 1 : 0;
+}
+
 void FrogCustom_SanitizeCfg(FroggerFrogCustomCfg* cfg) {
     if (!cfg) return;
-    cfg->rgb_enabled = cfg->rgb_enabled ? 1 : 0;
+    cfg->rgb_enabled &= (FROG_CUSTOM_FLAG_PRIMARY_RGB | FROG_CUSTOM_FLAG_STRIPE_RGB | FROG_CUSTOM_FLAG_FEET_RGB);
+    cfg->pad = 0;
     char clean[FROG_CUSTOM_MOD_NAME_LEN];
     FrogCustom_SanitizeModName(cfg->mod_name, clean);
     memcpy(cfg->mod_name, clean, sizeof(clean));
     if (cfg->mod_name[0] != '\0') {
         cfg->model_id = 0xFF;
-    } else if (cfg->model_id >= FROG_CUSTOM_NUM_BUILTINS) {
+    } else if (cfg->model_id >= FROG_CUSTOM_NUM_BUILTINS || FrogCustom_IsBuiltInHidden((int)cfg->model_id)) {
         cfg->model_id = FROG_MODEL_CLASSIC;
     }
-    cfg->pad[0] = cfg->pad[1] = cfg->pad[2] = 0;
 }
 
 const char* FrogCustom_GetBuiltInName(int model_id) {
@@ -904,7 +919,7 @@ static uint8_t clamp_u8(float v) {
     return (uint8_t)(v + 0.5f);
 }
 
-static int is_protected_frog_accent(uint8_t r, uint8_t g, uint8_t b) {
+static int is_frog_eye_or_mouth_accent(uint8_t r, uint8_t g, uint8_t b) {
     int cmax = (r > g) ? ((r > b) ? r : b) : ((g > b) ? g : b);
     int cmin = (r < g) ? ((r < b) ? r : b) : ((g < b) ? g : b);
     int sat  = cmax - cmin;
@@ -913,9 +928,12 @@ static int is_protected_frog_accent(uint8_t r, uint8_t g, uint8_t b) {
     /* Red tongue / dark purple mouth interior / throat accents */
     if (r > g + 22 && r > b + 22) return 1;
     if (r >= 90 && b >= 65 && g <= 65 && r > g + 25) return 1;
-    /* Warm tan belly stripe (verified from FROGPSX.MWD: ~(170,133,63) / (200,164,94)) */
-    if (r >= 145 && g >= 115 && b >= 50 && r > g && g > b + 25) return 1;
     return 0;
+}
+
+static int is_frog_feet_sole(uint8_t r, uint8_t g, uint8_t b) {
+    /* Warm tan feet soles (verified from FROGPSX.MWD: ~(170,133,63) / (200,164,92)) */
+    return (r >= 145 && g >= 115 && b >= 50 && r > g && g > b + 25) ? 1 : 0;
 }
 
 static void sample_png_uv(const uint8_t* rgba, int w, int h, float u, float v,
@@ -1105,22 +1123,281 @@ static int convert_frog_skin_tex_477_in_part(MR_PART* pt) {
     return 1;
 }
 
-/* Recolors untextured F3/F4/G3/G4 skin polygons in-place; strictly exempts eye textured prims
- * (img 483 / 1799) and NEVER modifies mp_cvec.cd. Returns 1 if prim types were converted. */
-static int recolor_mof_skin(MR_MOF* mof, uint8_t tr, uint8_t tg, uint8_t tb,
+typedef struct {
+    uint8_t primary_en, pr, pg, pb;
+    uint8_t stripe_en,  sr, sg, sb;
+} Tex477Recolor;
+
+static Tex477Recolor s_preview_tex477 = { 0 };
+
+static int decode_ps1_tex_raw_rgba(MR_USHORT img_id, uint8_t out_rgba[64 * 64 * 4], int* out_w, int* out_h) {
+    if (!is_fixe_or_loaded_tex(img_id) || !out_rgba) return -1;
+    const MR_TEXTURE* tx = MRTexture_list_ptr[img_id];
+    int tw = (int)tx->te_w;
+    int th = (int)tx->te_h;
+    if (tw <= 0 || th <= 0 || tw > 64 || th > 64) return -1;
+
+    int tp  = (tx->te_tpage_id >> 7) & 3;
+    int tpx = (tx->te_tpage_id & 0x0F) * 64;
+    int tpy = ((tx->te_tpage_id >> 4) & 0x01) * 256;
+    int u0  = (int)tx->te_u0;
+    int v0  = (int)tx->te_v0;
+
+    uint16_t clut[256];
+    memset(clut, 0, sizeof(clut));
+    if (tp == 0 || tp == 1) {
+        int cx = (tx->te_clut_id & 0x3F) * 16;
+        int cy = (tx->te_clut_id >> 6) & 0x1FF;
+        int cw = (tp == 0) ? 16 : 256;
+        if (cx < 0 || cy < 0 || cx + cw > 1024 || cy >= 512) return -1;
+        RECT16 cr = { (short)cx, (short)cy, (short)cw, 1 };
+        StoreImage(&cr, (u_long*)clut);
+    }
+
+    int x0_hw = 0, x1_hw = 0;
+    if (tp == 0)      { x0_hw = tpx + (u0 >> 2); x1_hw = tpx + ((u0 + tw - 1) >> 2); }
+    else if (tp == 1) { x0_hw = tpx + (u0 >> 1); x1_hw = tpx + ((u0 + tw - 1) >> 1); }
+    else if (tp == 2) { x0_hw = tpx + u0;        x1_hw = tpx + (u0 + tw - 1); }
+    else return -1;
+
+    int rw = x1_hw - x0_hw + 1;
+    if (x0_hw < 0 || tpy + v0 < 0 || x0_hw + rw > 1024 || tpy + v0 + th > 512) return -1;
+    if (rw <= 0 || rw > 64) return -1;
+
+    uint16_t pix_hw[64 * 64];
+    RECT16 pr = { (short)x0_hw, (short)(tpy + v0), (short)rw, (short)th };
+    StoreImage(&pr, (u_long*)pix_hw);
+
+    int non_zero = 0;
+    for (int py = 0; py < th; py++) {
+        for (int px = 0; px < tw; px++) {
+            uint16_t c = 0;
+            if (tp == 0) {
+                int u = u0 + px;
+                uint16_t hw = pix_hw[py * rw + ((u >> 2) - (u0 >> 2))];
+                c = clut[(hw >> ((u & 3) * 4)) & 0x0F];
+            } else if (tp == 1) {
+                int u = u0 + px;
+                uint16_t hw = pix_hw[py * rw + ((u >> 1) - (u0 >> 1))];
+                c = clut[(hw >> ((u & 1) * 8)) & 0xFF];
+            } else {
+                c = pix_hw[py * rw + px];
+            }
+            if (c != 0) non_zero = 1;
+            uint8_t r = (uint8_t)(((c & 0x1F) * 255 + 15) / 31);
+            uint8_t g = (uint8_t)((((c >> 5) & 0x1F) * 255 + 15) / 31);
+            uint8_t b = (uint8_t)((((c >> 10) & 0x1F) * 255 + 15) / 31);
+            uint8_t* dst = &out_rgba[(py * tw + px) * 4];
+            dst[0] = r; dst[1] = g; dst[2] = b; dst[3] = 255;
+        }
+    }
+    if (!non_zero) return -1;
+    if (out_w) *out_w = tw;
+    if (out_h) *out_h = th;
+    return 0;
+}
+
+static void apply_tex477_recolor_rgba(uint8_t* rgba, int tw, int th, const Tex477Recolor* rc) {
+    if (!rgba || !rc || (!rc->primary_en && !rc->stripe_en)) return;
+    for (int i = 0; i < tw * th; i++) {
+        uint8_t r = rgba[i * 4 + 0];
+        uint8_t g = rgba[i * 4 + 1];
+        uint8_t b = rgba[i * 4 + 2];
+        int is_stripe_px = (r > g + 20 && r > b + 40) ? 1 : 0;
+        if (is_stripe_px && rc->stripe_en) {
+            rgba[i * 4 + 0] = rc->sr;
+            rgba[i * 4 + 1] = rc->sg;
+            rgba[i * 4 + 2] = rc->sb;
+        } else if (!is_stripe_px && rc->primary_en) {
+            rgba[i * 4 + 0] = rc->pr;
+            rgba[i * 4 + 1] = rc->pg;
+            rgba[i * 4 + 2] = rc->pb;
+        }
+    }
+}
+
+static int s_custom_vram_x[4] = { -1, -1, -1, -1 };
+static int s_custom_vram_y[4] = { -1, -1, -1, -1 };
+
+static int rects_overlap(int ax, int ay, int aw, int ah, int bx, int by, int bw, int bh) {
+    return (ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by) ? 1 : 0;
+}
+
+static int is_vram_rect_free(int x, int y, int w, int h, int self_frog_id) {
+    for (int f = 0; f < 4; f++) {
+        if (f != self_frog_id && s_custom_vram_x[f] >= 0) {
+            if (rects_overlap(x, y, w, h, s_custom_vram_x[f], s_custom_vram_y[f], 64, 64)) return 0;
+        }
+    }
+    if (MRTexture_list_ptr) {
+        for (MR_USHORT i = 0; i < FROG_CUSTOM_BMP_POINTERS_COUNT; i++) {
+            const MR_TEXTURE* tx = MRTexture_list_ptr[i];
+            if (!tx || tx->te_w == 0 || tx->te_h == 0) continue;
+            int tp  = (tx->te_tpage_id >> 7) & 3;
+            int tpx = (tx->te_tpage_id & 0x0F) * 64;
+            int tpy = ((tx->te_tpage_id >> 4) & 0x01) * 256;
+            int u0  = (int)tx->te_u0, v0 = (int)tx->te_v0;
+            int tw  = (int)tx->te_w,  th = (int)tx->te_h;
+            int x0_hw = (tp == 0) ? (tpx + (u0 >> 2)) : (tp == 1) ? (tpx + (u0 >> 1)) : (tpx + u0);
+            int x1_hw = (tp == 0) ? (tpx + ((u0 + tw - 1) >> 2)) : (tp == 1) ? (tpx + ((u0 + tw - 1) >> 1)) : (tpx + u0 + tw - 1);
+            if (rects_overlap(x, y, w, h, x0_hw, tpy + v0, x1_hw - x0_hw + 1, th)) return 0;
+            if (tp == 0 || tp == 1) {
+                int cx = (tx->te_clut_id & 0x3F) * 16;
+                int cy = (tx->te_clut_id >> 6) & 0x1FF;
+                int cw = (tp == 0) ? 16 : 256;
+                if (rects_overlap(x, y, w, h, cx, cy, cw, 1)) return 0;
+            }
+        }
+    }
+    return 1;
+}
+
+static int find_free_vram_slot(int frog_id, int tw, int th, int* out_vx, int* out_vy) {
+    if (frog_id < 0 || frog_id >= 4 || tw <= 0 || th <= 0 || tw > 64 || th > 64) return -1;
+    if (s_custom_vram_x[frog_id] >= 0) {
+        *out_vx = s_custom_vram_x[frog_id];
+        *out_vy = s_custom_vram_y[frog_id];
+        return 0;
+    }
+    int fallback_x = -1, fallback_y = -1;
+    for (int pass = 0; pass < 2; pass++) {
+        int y_start = (pass == 0) ? 256 : 0;
+        int y_end   = (pass == 0) ? (512 - th) : (256 - th);
+        for (int y = y_start; y <= y_end; y += 16) {
+            for (int x = 512; x <= 1024 - tw; x += 16) {
+                if (!is_vram_rect_free(x, y, tw, th, frog_id)) continue;
+                if (fallback_x < 0) { fallback_x = x; fallback_y = y; }
+                uint16_t probe[64 * 64];
+                RECT16 pr = { (short)x, (short)y, (short)tw, (short)th };
+                StoreImage(&pr, (u_long*)probe);
+                int all_zero = 1;
+                for (int k = 0; k < tw * th; k++) {
+                    if (probe[k] != 0) { all_zero = 0; break; }
+                }
+                if (all_zero) {
+                    s_custom_vram_x[frog_id] = x;
+                    s_custom_vram_y[frog_id] = y;
+                    *out_vx = x;
+                    *out_vy = y;
+                    return 0;
+                }
+            }
+        }
+    }
+    if (fallback_x >= 0) {
+        s_custom_vram_x[frog_id] = fallback_x;
+        s_custom_vram_y[frog_id] = fallback_y;
+        *out_vx = fallback_x;
+        *out_vy = fallback_y;
+        return 0;
+    }
+    return -1;
+}
+
+static void recolor_tex_477_in_vram_and_mof(MR_MOF* mof, int frog_id, const Tex477Recolor* rc) {
+    if (!mof || frog_id < 0 || frog_id >= 4 || !rc || (!rc->primary_en && !rc->stripe_en)) return;
+    if (!is_fixe_or_loaded_tex(477)) return;
+
+    uint8_t rgba[64 * 64 * 4];
+    int tw = 0, th = 0;
+    if (decode_ps1_tex_raw_rgba(477, rgba, &tw, &th) != 0) return;
+
+    int vx = 0, vy = 0;
+    if (find_free_vram_slot(frog_id, tw, th, &vx, &vy) != 0) return;
+
+    apply_tex477_recolor_rgba(rgba, tw, th, rc);
+
+    uint16_t vram_buf[64 * 64];
+    for (int i = 0; i < tw * th; i++) {
+        uint16_t r5 = (uint16_t)(rgba[i * 4 + 0] >> 3);
+        uint16_t g5 = (uint16_t)(rgba[i * 4 + 1] >> 3);
+        uint16_t b5 = (uint16_t)(rgba[i * 4 + 2] >> 3);
+        vram_buf[i] = (uint16_t)(r5 | (g5 << 5) | (b5 << 10) | 0x8000u);
+    }
+
+    RECT16 vr = { (short)vx, (short)vy, (short)tw, (short)th };
+    extern int LoadImage2(RECT16* rect, u_long* p);
+    LoadImage2(&vr, (u_long*)vram_buf);
+
+    const MR_TEXTURE* orig_tx = MRTexture_list_ptr[477];
+    MR_USHORT new_tpage = (MR_USHORT)getTPage(2, 0, vx & ~0x3F, vy & ~0xFF);
+    int u_base = vx & 0x3F;
+    int v_base = vy & 0xFF;
+
+    MR_PART* parts = (MR_PART*)(mof + 1);
+    for (MR_ULONG pi = 0; pi < mof->mm_extra; pi++) {
+        MR_PART* pt = &parts[pi];
+        if (!pt->mp_prim_ptr || pt->mp_prims == 0) continue;
+        MR_ULONG* p = pt->mp_prim_ptr;
+        MR_USHORT rem = pt->mp_prims;
+        while (rem > 0) {
+            MR_MPRIM_HEADER* hdr = (MR_MPRIM_HEADER*)p;
+            MR_USHORT type = hdr->mm_type, count = hdr->mm_count;
+            if (count == 0 || count > rem || type > MR_MPRIMID_GE4) break;
+            p++;
+            size_t step = (size_t)MRPrim_type_mod_sizes[type];
+            for (MR_USHORT k = 0; k < count; k++) {
+                if (type == MR_MPRIMID_GT3) {
+                    MR_MPRIM_GT3* q = (MR_MPRIM_GT3*)p;
+                    if (q->mp_image_id == 477) {
+                        int du0 = (int)q->mp_u0 - (int)orig_tx->te_u0; if (du0 < 0) du0 = 0; if (du0 >= tw) du0 = tw - 1;
+                        int dv0 = (int)q->mp_v0 - (int)orig_tx->te_v0; if (dv0 < 0) dv0 = 0; if (dv0 >= th) dv0 = th - 1;
+                        int du1 = (int)q->mp_u1 - (int)orig_tx->te_u0; if (du1 < 0) du1 = 0; if (du1 >= tw) du1 = tw - 1;
+                        int dv1 = (int)q->mp_v1 - (int)orig_tx->te_v0; if (dv1 < 0) dv1 = 0; if (dv1 >= th) dv1 = th - 1;
+                        int du2 = (int)q->mp_u2 - (int)orig_tx->te_u0; if (du2 < 0) du2 = 0; if (du2 >= tw) du2 = tw - 1;
+                        int dv2 = (int)q->mp_v2 - (int)orig_tx->te_v0; if (dv2 < 0) dv2 = 0; if (dv2 >= th) dv2 = th - 1;
+                        q->mp_u0 = (MR_UBYTE)(u_base + du0); q->mp_v0 = (MR_UBYTE)(v_base + dv0);
+                        q->mp_u1 = (MR_UBYTE)(u_base + du1); q->mp_v1 = (MR_UBYTE)(v_base + dv1);
+                        q->mp_u2 = (MR_UBYTE)(u_base + du2); q->mp_v2 = (MR_UBYTE)(v_base + dv2);
+                        q->mp_tpage_id = new_tpage;
+                    }
+                } else if (type == MR_MPRIMID_GT4) {
+                    MR_MPRIM_GT4* q = (MR_MPRIM_GT4*)p;
+                    if (q->mp_image_id == 477) {
+                        int du0 = (int)q->mp_u0 - (int)orig_tx->te_u0; if (du0 < 0) du0 = 0; if (du0 >= tw) du0 = tw - 1;
+                        int dv0 = (int)q->mp_v0 - (int)orig_tx->te_v0; if (dv0 < 0) dv0 = 0; if (dv0 >= th) dv0 = th - 1;
+                        int du1 = (int)q->mp_u1 - (int)orig_tx->te_u0; if (du1 < 0) du1 = 0; if (du1 >= tw) du1 = tw - 1;
+                        int dv1 = (int)q->mp_v1 - (int)orig_tx->te_v0; if (dv1 < 0) dv1 = 0; if (dv1 >= th) dv1 = th - 1;
+                        int du2 = (int)q->mp_u2 - (int)orig_tx->te_u0; if (du2 < 0) du2 = 0; if (du2 >= tw) du2 = tw - 1;
+                        int dv2 = (int)q->mp_v2 - (int)orig_tx->te_v0; if (dv2 < 0) dv2 = 0; if (dv2 >= th) dv2 = th - 1;
+                        int du3 = (int)q->mp_u3 - (int)orig_tx->te_u0; if (du3 < 0) du3 = 0; if (du3 >= tw) du3 = tw - 1;
+                        int dv3 = (int)q->mp_v3 - (int)orig_tx->te_v0; if (dv3 < 0) dv3 = 0; if (dv3 >= th) dv3 = th - 1;
+                        q->mp_u0 = (MR_UBYTE)(u_base + du0); q->mp_v0 = (MR_UBYTE)(v_base + dv0);
+                        q->mp_u1 = (MR_UBYTE)(u_base + du1); q->mp_v1 = (MR_UBYTE)(v_base + dv1);
+                        q->mp_u2 = (MR_UBYTE)(u_base + du2); q->mp_v2 = (MR_UBYTE)(v_base + dv2);
+                        q->mp_u3 = (MR_UBYTE)(u_base + du3); q->mp_v3 = (MR_UBYTE)(v_base + dv3);
+                        q->mp_tpage_id = new_tpage;
+                    }
+                }
+                p += step;
+            }
+            rem = (MR_USHORT)(rem - count);
+        }
+    }
+}
+
+/* Recolors untextured F3/F4/G3/G4 skin & feet polygons in-place; updates tex 477 for back stripe.
+ * Returns 1 if prim types were converted (only for planar PNG skin packs). */
+static int recolor_mof_skin(MR_MOF* mof, int frog_id,
+                            uint8_t primary_en, uint8_t tr, uint8_t tg, uint8_t tb,
+                            uint8_t stripe_en, uint8_t sr2, uint8_t sg2, uint8_t sb2,
+                            uint8_t feet_en, uint8_t fr, uint8_t fg, uint8_t fb,
                             const uint8_t* png_rgba, int png_w, int png_h) {
     if (!mof || mof->mm_extra == 0) return 0;
 
     int any_converted = 0;
-    /* Convert adult Frogger's green head/back texture (img 477) on both 16-part (1P)
-     * and 1-part (MP flipbook) models to Gouraud G3/G4 while leaving eyes untouched. */
-    if (mof->mm_extra == 16 || mof->mm_extra == 1) {
+    /* Only convert tex 477 to untextured Gouraud for planar PNG skin packs;
+     * for RGB / Back Stripe, keep tex 477 intact and recolor its texture directly! */
+    if (png_rgba && png_w > 0 && png_h > 0 && (mof->mm_extra == 16 || mof->mm_extra == 1)) {
         MR_PART* ap = (MR_PART*)(mof + 1);
         for (MR_ULONG pi = 0; pi < mof->mm_extra; pi++) {
             if (convert_frog_skin_tex_477_in_part(&ap[pi])) {
                 any_converted = 1;
             }
         }
+    } else if ((primary_en || stripe_en) && frog_id >= 0 && frog_id < 4) {
+        Tex477Recolor rc = { primary_en, tr, tg, tb, stripe_en, sr2, sg2, sb2 };
+        recolor_tex_477_in_vram_and_mof(mof, frog_id, &rc);
     }
 
     /* Compute global X/Z bounds across parts for planar PNG skin mapping */
@@ -1178,32 +1455,41 @@ static int recolor_mof_skin(MR_MOF* mof, uint8_t tr, uint8_t tg, uint8_t tb,
                         cv = &pr->mp_cvec; idx[0] = pr->mp_p0; idx[1] = pr->mp_p1; idx[2] = pr->mp_p2; idx[3] = pr->mp_p3; nv = 4;
                     }
 
-                    if (!is_protected_frog_accent(cv->r, cv->g, cv->b)) {
-                        int cmax = (cv->r > cv->g) ? ((cv->r > cv->b) ? cv->r : cv->b)
-                                                   : ((cv->g > cv->b) ? cv->g : cv->b);
-                        float shade = (float)cmax / 192.0f;
-                        if (shade < 0.42f) shade = 0.42f;
-                        if (shade > 1.25f) shade = 1.25f;
+                    int is_feet = is_frog_feet_sole(cv->r, cv->g, cv->b);
+                    if (is_feet || !is_frog_eye_or_mouth_accent(cv->r, cv->g, cv->b)) {
+                        if (is_feet && !feet_en) {
+                            /* Preserve original warm tan feet soles */
+                        } else if (!is_feet && !primary_en && !(png_rgba && png_w > 0 && png_h > 0)) {
+                            /* Primary skin left at Default when only stripe/feet is customized */
+                        } else {
+                            int cmax = (cv->r > cv->g) ? ((cv->r > cv->b) ? cv->r : cv->b)
+                                                       : ((cv->g > cv->b) ? cv->g : cv->b);
+                            float shade = (float)cmax / 192.0f;
+                            if (shade < 0.42f) shade = 0.42f;
+                            if (shade > 1.25f) shade = 1.25f;
 
-                        uint8_t sr = tr, sg = tg, sb = tb;
-                        if (png_rgba && png_w > 0 && png_h > 0 && verts) {
-                            float cx = 0.0f, cz = 0.0f;
-                            for (int q = 0; q < nv; q++) {
-                                if (idx[q] < pt->mp_verts) {
-                                    cx += (float)verts[idx[q]].vx;
-                                    cz += (float)verts[idx[q]].vz;
+                            uint8_t sr = is_feet ? fr : tr;
+                            uint8_t sg = is_feet ? fg : tg;
+                            uint8_t sb = is_feet ? fb : tb;
+                            if (!is_feet && png_rgba && png_w > 0 && png_h > 0 && verts) {
+                                float cx = 0.0f, cz = 0.0f;
+                                for (int q = 0; q < nv; q++) {
+                                    if (idx[q] < pt->mp_verts) {
+                                        cx += (float)verts[idx[q]].vx;
+                                        cz += (float)verts[idx[q]].vz;
+                                    }
                                 }
+                                cx /= (float)nv;
+                                cz /= (float)nv;
+                                sample_png_uv(png_rgba, png_w, png_h,
+                                              (cx - minx) / spanx, 1.0f - (cz - minz) / spanz,
+                                              &sr, &sg, &sb);
                             }
-                            cx /= (float)nv;
-                            cz /= (float)nv;
-                            sample_png_uv(png_rgba, png_w, png_h,
-                                          (cx - minx) / spanx, 1.0f - (cz - minz) / spanz,
-                                          &sr, &sg, &sb);
+                            cv->r = clamp_u8((float)sr * shade);
+                            cv->g = clamp_u8((float)sg * shade);
+                            cv->b = clamp_u8((float)sb * shade);
+                            /* cv->cd strictly preserved */
                         }
-                        cv->r = clamp_u8((float)sr * shade);
-                        cv->g = clamp_u8((float)sg * shade);
-                        cv->b = clamp_u8((float)sb * shade);
-                        /* cv->cd strictly preserved */
                     }
                     p += MRPrim_type_mod_sizes[type];
                 }
@@ -1219,6 +1505,10 @@ static int recolor_mof_skin(MR_MOF* mof, uint8_t tr, uint8_t tg, uint8_t tb,
 static int is_frog_model_id(int model_id) {
     return ((model_id >= FROG_MODEL_CLASSIC && model_id <= FROG_MODEL_BABY_RED) ||
             model_id == FROG_MODEL_LADY_FROG) ? 1 : 0;
+}
+
+int FrogCustom_SupportsStripeColor(int model_id) {
+    return is_frog_model_id(model_id);
 }
 
 /* Full multiplicative RGB tint across ALL untextured & textured polygons for non-frog models
@@ -1518,9 +1808,9 @@ static MR_MOF* build_mof_from_obj(const char* obj_path, const uint8_t* png_rgba,
     hdr->mm_count = (MR_USHORT)nt;
     MR_MPRIM_F3* out_f3 = (MR_MPRIM_F3*)(hdr + 1);
 
-    uint8_t base_r = (cfg && cfg->rgb_enabled) ? cfg->r : 72;
-    uint8_t base_g = (cfg && cfg->rgb_enabled) ? cfg->g : 204;
-    uint8_t base_b = (cfg && cfg->rgb_enabled) ? cfg->b : 64;
+    uint8_t base_r = (cfg && (cfg->rgb_enabled & FROG_CUSTOM_FLAG_PRIMARY_RGB)) ? cfg->r : 72;
+    uint8_t base_g = (cfg && (cfg->rgb_enabled & FROG_CUSTOM_FLAG_PRIMARY_RGB)) ? cfg->g : 204;
+    uint8_t base_b = (cfg && (cfg->rgb_enabled & FROG_CUSTOM_FLAG_PRIMARY_RGB)) ? cfg->b : 64;
 
     for (int i = 0; i < nt; i++) {
         int i0 = tris[i].v[0], i1 = tris[i].v[1], i2 = tris[i].v[2];
@@ -2056,7 +2346,9 @@ static const BonusBuiltinDesc k_bonus_builtins[] = {
     { FROG_MODEL_BULLDOZER,   RES_THEME_ORG_WAD, RES_ORG_BULL_DOZER_XMR,      220.0f },
     { FROG_MODEL_CAR_BLUE,    RES_THEME_ORG_WAD, RES_ORG_CAR_BLUE_XMR,        210.0f },
     { FROG_MODEL_CAR_PURPLE,  RES_THEME_ORG_WAD, RES_ORG_CAR_PURPLE_XMR,      210.0f },
-    { FROG_MODEL_CAR_ORANGE,  RES_THEME_ORG_WAD, RES_ORG_CAR_ORANGE_XMR,      210.0f }
+    { FROG_MODEL_CAR_ORANGE,  RES_THEME_ORG_WAD, RES_ORG_CAR_ORANGE_XMR,      210.0f },
+    { FROG_MODEL_MONKEY,      RES_THEME_JUN_WAD, RES_JUN_MONKEY_XAR,          205.0f },
+    { FROG_MODEL_BOW_WOW,     RES_THEME_SUB_WAD, RES_SUB_DOG_XAR,             210.0f }
 };
 
 static void peek_bonus_model_safe(int model_id) {
@@ -2259,7 +2551,11 @@ static void free_live_slot(int slot) {
 }
 
 void FrogCustom_ReleaseLivePlayerModels(void) {
-    for (int i = 0; i < 4; i++) free_live_slot(i);
+    for (int i = 0; i < 4; i++) {
+        s_custom_vram_x[i] = -1;
+        s_custom_vram_y[i] = -1;
+        free_live_slot(i);
+    }
 }
 
 void* FrogCustom_GetPlayerModel(int frog_id, int want_high_poly, int default_skin_idx,
@@ -2327,8 +2623,9 @@ void* FrogCustom_GetPlayerModel(int frog_id, int want_high_poly, int default_ski
         if (!built && mod->has_mof) {
             built = load_validated_external_mof(mod->mof_path);
             if (built) {
-                if (png_rgba) recolor_mof_skin(built, cfg.r, cfg.g, cfg.b, png_rgba, pw, ph);
-                else if (cfg.rgb_enabled) tint_mof_multiplicative(built, cfg.r, cfg.g, cfg.b);
+                uint8_t primary_en = (cfg.rgb_enabled & FROG_CUSTOM_FLAG_PRIMARY_RGB) ? 1 : 0;
+                if (png_rgba) recolor_mof_skin(built, frog_id, primary_en, cfg.r, cfg.g, cfg.b, 0, cfg.stripe_r, cfg.stripe_g, cfg.stripe_b, 0, cfg.feet_r, cfg.feet_g, cfg.feet_b, png_rgba, pw, ph);
+                else if (primary_en) tint_mof_multiplicative(built, cfg.r, cfg.g, cfg.b);
             }
         }
         if (png_rgba) free(png_rgba);
@@ -2348,12 +2645,20 @@ void* FrogCustom_GetPlayerModel(int frog_id, int want_high_poly, int default_ski
         if (tmpl) {
             MR_MOF* cloned = clone_resolved_mof(tmpl);
             if (cloned) {
-                if (cfg.rgb_enabled) {
-                    if (is_frog_model_id((int)cfg.model_id)) {
-                        recolor_mof_skin(cloned, cfg.r, cfg.g, cfg.b, NULL, 0, 0);
-                    } else {
-                        tint_mof_multiplicative(cloned, cfg.r, cfg.g, cfg.b);
+                uint8_t primary_en = (cfg.rgb_enabled & FROG_CUSTOM_FLAG_PRIMARY_RGB) ? 1 : 0;
+                uint8_t stripe_en  = ((cfg.rgb_enabled & FROG_CUSTOM_FLAG_STRIPE_RGB) &&
+                                      FrogCustom_SupportsStripeColor((int)cfg.model_id)) ? 1 : 0;
+                uint8_t feet_en    = ((cfg.rgb_enabled & FROG_CUSTOM_FLAG_FEET_RGB) &&
+                                      FrogCustom_SupportsStripeColor((int)cfg.model_id)) ? 1 : 0;
+                if (is_frog_model_id((int)cfg.model_id)) {
+                    if (primary_en || stripe_en || feet_en) {
+                        recolor_mof_skin(cloned, frog_id, primary_en, cfg.r, cfg.g, cfg.b,
+                                         stripe_en, cfg.stripe_r, cfg.stripe_g, cfg.stripe_b,
+                                         feet_en, cfg.feet_r, cfg.feet_g, cfg.feet_b,
+                                         NULL, 0, 0);
                     }
+                } else if (primary_en) {
+                    tint_mof_multiplicative(cloned, cfg.r, cfg.g, cfg.b);
                 }
                 s_live_mof[frog_id]      = cloned;
                 s_live_model_id[frog_id] = (int)cfg.model_id;
@@ -2374,17 +2679,21 @@ void* FrogCustom_GetPlayerModel(int frog_id, int want_high_poly, int default_ski
     }
 
     uint8_t use_r = cfg.r, use_g = cfg.g, use_b = cfg.b;
-    int do_recolor = (cfg.rgb_enabled || png_rgba != NULL) ? 1 : 0;
+    uint8_t primary_en = (cfg.rgb_enabled & FROG_CUSTOM_FLAG_PRIMARY_RGB) ? 1 : 0;
+    uint8_t stripe_en  = (cfg.rgb_enabled & FROG_CUSTOM_FLAG_STRIPE_RGB) ? 1 : 0;
+    uint8_t feet_en    = (cfg.rgb_enabled & FROG_CUSTOM_FLAG_FEET_RGB) ? 1 : 0;
+    int do_recolor = (primary_en || stripe_en || feet_en || png_rgba != NULL) ? 1 : 0;
     int frog_idx = (cfg.model_id >= FROG_MODEL_MP_2 && cfg.model_id <= FROG_MODEL_MP_4) ? (int)cfg.model_id : 0;
 
     if (want_high_poly) {
         MR_ANIM_HEADER* base_anim = (MR_ANIM_HEADER*)Model_MOF_ptrs[MODEL_MOF_FROG_CONSTRUCTION_0];
-        MR_ANIM_HEADER* src_anim  = (frog_idx > 0 && !do_recolor && Model_MOF_ptrs[frog_idx + MODEL_MOF_FROG_CONSTRUCTION_0])
+        MR_ANIM_HEADER* src_anim  = (frog_idx > 0 && !primary_en && !png_rgba && Model_MOF_ptrs[frog_idx + MODEL_MOF_FROG_CONSTRUCTION_0])
                                     ? (MR_ANIM_HEADER*)Model_MOF_ptrs[frog_idx + MODEL_MOF_FROG_CONSTRUCTION_0]
                                     : base_anim;
-        if (frog_idx > 0 && !do_recolor && src_anim == base_anim) {
+        if (frog_idx > 0 && !primary_en && !png_rgba && src_anim == base_anim) {
             /* OPTIONS.WAD wasn't loaded for MP Frog 2..4 in 1P -> tint Classic 16-part with retail MP RGB */
             do_recolor = 1;
+            primary_en = 1;
             use_r = k_mp_frog_rgb[frog_idx][0];
             use_g = k_mp_frog_rgb[frog_idx][1];
             use_b = k_mp_frog_rgb[frog_idx][2];
@@ -2399,7 +2708,10 @@ void* FrogCustom_GetPlayerModel(int frog_id, int want_high_poly, int default_ski
             MR_MOF* cloned = clone_resolved_mof(src_anim->ah_static_files[0]);
             MR_ANIM_HEADER* hdr = (MR_ANIM_HEADER*)calloc(1, sizeof(MR_ANIM_HEADER));
             if (cloned && hdr) {
-                recolor_mof_skin(cloned, use_r, use_g, use_b, png_rgba, pw, ph);
+                recolor_mof_skin(cloned, frog_id, primary_en, use_r, use_g, use_b,
+                                 stripe_en, cfg.stripe_r, cfg.stripe_g, cfg.stripe_b,
+                                 feet_en, cfg.feet_r, cfg.feet_g, cfg.feet_b,
+                                 png_rgba, pw, ph);
                 *hdr = *src_anim;
                 hdr->ah_no_of_static_files = 1;
                 s_live_mof[frog_id] = cloned;
@@ -2415,9 +2727,19 @@ void* FrogCustom_GetPlayerModel(int frog_id, int want_high_poly, int default_ski
             free(hdr);
         }
     } else {
-        /* MP flipbook frog (clone from FROG_FLIPBOOK_0 when recoloring, else FROG_FLIPBOOK_0..3) */
-        MR_MOF* src = Model_MOF_ptrs[(do_recolor ? 0 : frog_idx) + MODEL_MOF_FROG_FLIPBOOK_0];
-        if (!src) src = Model_MOF_ptrs[MODEL_MOF_FROG_FLIPBOOK_0];
+        /* MP flipbook frog (clone from FROG_FLIPBOOK_0 when recoloring primary, else FROG_FLIPBOOK_0..3) */
+        int clone_idx = (primary_en || png_rgba != NULL) ? 0 : frog_idx;
+        MR_MOF* src = Model_MOF_ptrs[clone_idx + MODEL_MOF_FROG_FLIPBOOK_0];
+        if (!src) {
+            src = Model_MOF_ptrs[MODEL_MOF_FROG_FLIPBOOK_0];
+            if (src && frog_idx > 0 && !primary_en && !png_rgba) {
+                do_recolor = 1;
+                primary_en = 1;
+                use_r = k_mp_frog_rgb[frog_idx][0];
+                use_g = k_mp_frog_rgb[frog_idx][1];
+                use_b = k_mp_frog_rgb[frog_idx][2];
+            }
+        }
         if (src) {
             if (!do_recolor) {
                 if (png_rgba) free(png_rgba);
@@ -2427,7 +2749,10 @@ void* FrogCustom_GetPlayerModel(int frog_id, int want_high_poly, int default_ski
             }
             MR_MOF* cloned = clone_resolved_mof(src);
             if (cloned) {
-                int prims_converted = recolor_mof_skin(cloned, use_r, use_g, use_b, png_rgba, pw, ph);
+                int prims_converted = recolor_mof_skin(cloned, frog_id, primary_en, use_r, use_g, use_b,
+                                                       stripe_en, cfg.stripe_r, cfg.stripe_g, cfg.stripe_b,
+                                                       feet_en, cfg.feet_r, cfg.feet_g, cfg.feet_b,
+                                                       png_rgba, pw, ph);
                 s_live_mof[frog_id] = cloned;
                 if (png_rgba) free(png_rgba);
                 if (out_is_flipbook)         *out_is_flipbook = 1;
@@ -2466,12 +2791,13 @@ static void reset_preview_atlas(void) {
     if (s_preview_atlas_gen == 0) s_preview_atlas_gen = 1;
 }
 
-static int decode_ps1_tex_to_atlas(MR_USHORT img_id) {
-    if (!is_fixe_or_loaded_tex(img_id)) return -1;
-    for (int i = 0; i < s_preview_tile_cnt; i++) {
-        if (s_preview_tile_img[i] == img_id) return i;
+static int decode_ps1_tex_into_atlas(MR_USHORT img_id, uint8_t* atlas_rgba,
+                                     MR_USHORT* tile_imgs, int* tile_cnt) {
+    if (!is_fixe_or_loaded_tex(img_id) || !atlas_rgba || !tile_imgs || !tile_cnt) return -1;
+    for (int i = 0; i < *tile_cnt; i++) {
+        if (tile_imgs[i] == img_id) return i;
     }
-    if (s_preview_tile_cnt >= FROG_PREV_ATLAS_MAX_TILES) return -1;
+    if (*tile_cnt >= FROG_PREV_ATLAS_MAX_TILES) return -1;
 
     const MR_TEXTURE* tx = MRTexture_list_ptr[img_id];
     int tw = (int)tx->te_w;
@@ -2535,8 +2861,12 @@ static int decode_ps1_tex_to_atlas(MR_USHORT img_id) {
     }
     if (!non_zero) return -1;
 
-    int slot = s_preview_tile_cnt++;
-    s_preview_tile_img[slot] = img_id;
+    if (img_id == 477 && atlas_rgba == s_preview_atlas) {
+        apply_tex477_recolor_rgba(src_rgba, tw, th, &s_preview_tex477);
+    }
+
+    int slot = (*tile_cnt)++;
+    tile_imgs[slot] = img_id;
     int tx_off = (slot % FROG_PREV_ATLAS_TILES_PER_ROW) * FROG_PREV_ATLAS_TILE_SZ;
     int ty_off = (slot / FROG_PREV_ATLAS_TILES_PER_ROW) * FROG_PREV_ATLAS_TILE_SZ;
     for (int y = 0; y < FROG_PREV_ATLAS_TILE_SZ; y++) {
@@ -2546,11 +2876,15 @@ static int decode_ps1_tex_to_atlas(MR_USHORT img_id) {
             int sx = (x * tw) / FROG_PREV_ATLAS_TILE_SZ;
             if (sx >= tw) sx = tw - 1;
             const uint8_t* sp = &src_rgba[(sy * tw + sx) * 4];
-            uint8_t* dp = &s_preview_atlas[((ty_off + y) * FROG_PREV_ATLAS_DIM + (tx_off + x)) * 4];
+            uint8_t* dp = &atlas_rgba[((ty_off + y) * FROG_PREV_ATLAS_DIM + (tx_off + x)) * 4];
             dp[0] = sp[0]; dp[1] = sp[1]; dp[2] = sp[2]; dp[3] = 255;
         }
     }
     return slot;
+}
+
+static int decode_ps1_tex_to_atlas(MR_USHORT img_id) {
+    return decode_ps1_tex_into_atlas(img_id, s_preview_atlas, s_preview_tile_img, &s_preview_tile_cnt);
 }
 
 static void map_tile_uv(int slot, float nu, float nv, float out_uv[2]) {
@@ -2769,14 +3103,21 @@ static void rebuild_preview_mesh(const FroggerFrogCustomCfg* in_cfg) {
         png_rgba = FrogCustomGL_LoadPngRGBA(mod->png_path, &pw, &ph);
     }
 
+    uint8_t primary_en = (cfg.rgb_enabled & FROG_CUSTOM_FLAG_PRIMARY_RGB) ? 1 : 0;
+    uint8_t stripe_en  = ((cfg.rgb_enabled & FROG_CUSTOM_FLAG_STRIPE_RGB) &&
+                          FrogCustom_SupportsStripeColor((int)cfg.model_id)) ? 1 : 0;
+    uint8_t feet_en    = ((cfg.rgb_enabled & FROG_CUSTOM_FLAG_FEET_RGB) &&
+                          FrogCustom_SupportsStripeColor((int)cfg.model_id)) ? 1 : 0;
+    memset(&s_preview_tex477, 0, sizeof(s_preview_tex477));
+
     MR_MOF* built = NULL;
     if (mod && mod->has_obj) {
         built = build_mof_from_obj(mod->obj_path, png_rgba, pw, ph, &cfg);
     } else if (mod && mod->has_mof) {
         built = load_validated_external_mof(mod->mof_path);
         if (built) {
-            if (png_rgba) recolor_mof_skin(built, cfg.r, cfg.g, cfg.b, png_rgba, pw, ph);
-            else if (cfg.rgb_enabled) tint_mof_multiplicative(built, cfg.r, cfg.g, cfg.b);
+            if (png_rgba) recolor_mof_skin(built, -1, primary_en, cfg.r, cfg.g, cfg.b, 0, cfg.stripe_r, cfg.stripe_g, cfg.stripe_b, 0, cfg.feet_r, cfg.feet_g, cfg.feet_b, png_rgba, pw, ph);
+            else if (primary_en) tint_mof_multiplicative(built, cfg.r, cfg.g, cfg.b);
         }
     } else {
         /* Prefer standalone 1-part assembled flipbook for crisp whole-frog turntable preview!
@@ -2830,14 +3171,38 @@ static void rebuild_preview_mesh(const FroggerFrogCustomCfg* in_cfg) {
         if (tmpl) {
             built = clone_resolved_mof(tmpl);
             if (built) {
-                if (cfg.rgb_enabled || png_rgba) {
+                if (primary_en || stripe_en || feet_en || png_rgba) {
                     if (is_frog_model_id(mid) || png_rgba) {
-                        recolor_mof_skin(built, cfg.r, cfg.g, cfg.b, png_rgba, pw, ph);
-                    } else {
+                        uint8_t pr_en = primary_en;
+                        uint8_t pr_r = cfg.r, pr_g = cfg.g, pr_b = cfg.b;
+                        if (!pr_en && !png_rgba && mid >= FROG_MODEL_MP_2 && mid <= FROG_MODEL_MP_4 &&
+                            tmpl == s_builtin_cache[FROG_MODEL_CLASSIC]) {
+                            pr_en = 1;
+                            pr_r = k_mp_frog_rgb[mid][0];
+                            pr_g = k_mp_frog_rgb[mid][1];
+                            pr_b = k_mp_frog_rgb[mid][2];
+                        }
+                        if (!png_rgba) {
+                            s_preview_tex477.primary_en = pr_en;
+                            s_preview_tex477.pr = pr_r; s_preview_tex477.pg = pr_g; s_preview_tex477.pb = pr_b;
+                            s_preview_tex477.stripe_en = stripe_en;
+                            s_preview_tex477.sr = cfg.stripe_r; s_preview_tex477.sg = cfg.stripe_g; s_preview_tex477.sb = cfg.stripe_b;
+                        }
+                        recolor_mof_skin(built, -1, pr_en, pr_r, pr_g, pr_b,
+                                         stripe_en, cfg.stripe_r, cfg.stripe_g, cfg.stripe_b,
+                                         feet_en, cfg.feet_r, cfg.feet_g, cfg.feet_b,
+                                         png_rgba, pw, ph);
+                    } else if (primary_en) {
                         tint_mof_multiplicative(built, cfg.r, cfg.g, cfg.b);
                     }
                 } else if (mid >= FROG_MODEL_MP_2 && mid <= FROG_MODEL_MP_4 && tmpl == s_builtin_cache[FROG_MODEL_CLASSIC]) {
-                    recolor_mof_skin(built, k_mp_frog_rgb[mid][0], k_mp_frog_rgb[mid][1], k_mp_frog_rgb[mid][2],
+                    s_preview_tex477.primary_en = 1;
+                    s_preview_tex477.pr = k_mp_frog_rgb[mid][0];
+                    s_preview_tex477.pg = k_mp_frog_rgb[mid][1];
+                    s_preview_tex477.pb = k_mp_frog_rgb[mid][2];
+                    recolor_mof_skin(built, -1, 1, k_mp_frog_rgb[mid][0], k_mp_frog_rgb[mid][1], k_mp_frog_rgb[mid][2],
+                                     0, cfg.stripe_r, cfg.stripe_g, cfg.stripe_b,
+                                     0, cfg.feet_r, cfg.feet_g, cfg.feet_b,
                                      NULL, 0, 0);
                 }
             }
@@ -2847,7 +3212,7 @@ static void rebuild_preview_mesh(const FroggerFrogCustomCfg* in_cfg) {
     if (png_rgba) free(png_rgba);
     s_preview_mof = built;
     if (s_preview_mof) {
-        int modulate_tex = (cfg.rgb_enabled && !is_frog_model_id((int)cfg.model_id)) ? 1 : 0;
+        int modulate_tex = (primary_en && !is_frog_model_id((int)cfg.model_id)) ? 1 : 0;
         extract_mof_preview_tris(s_preview_mof, modulate_tex);
     }
     s_preview_last_cfg = cfg;
@@ -2891,10 +3256,13 @@ void* FrogCustom_CreateCyanFrogAnimHeader(void) {
         free(hdr);
         return NULL;
     }
-    recolor_mof_skin(cloned,
+    recolor_mof_skin(cloned, -1,
+                     1,
                      k_mp_frog_rgb[FROG_MODEL_MP_4][0],
                      k_mp_frog_rgb[FROG_MODEL_MP_4][1],
                      k_mp_frog_rgb[FROG_MODEL_MP_4][2],
+                     0, 255, 96, 0,
+                     0, 200, 164, 94,
                      NULL, 0, 0);
     *hdr = *base_anim;
     hdr->ah_no_of_static_files = 1;
@@ -2918,4 +3286,406 @@ void FrogCustom_Shutdown(void) {
     s_preview_has_last  = 0;
     s_preview_dirty     = 1;
     FrogCustomGL_Shutdown();
+}
+
+/* ============================================================================
+ * Wavefront .OBJ + .MTL + Optional skin.png Model Export
+ * ============================================================================ */
+static void make_model_slug(const char* name, char out[64]) {
+    int j = 0;
+    int prev_under = 0;
+    for (int i = 0; name && name[i] && j < 63; i++) {
+        unsigned char c = (unsigned char)name[i];
+        if (isalnum(c)) {
+            out[j++] = (char)tolower(c);
+            prev_under = 0;
+        } else if (!prev_under && j > 0) {
+            out[j++] = '_';
+            prev_under = 1;
+        }
+    }
+    while (j > 0 && out[j - 1] == '_') j--;
+    out[j] = '\0';
+    if (j == 0) strcpy(out, "model");
+}
+
+static uint32_t png_crc32_buf(const uint8_t* data, size_t len) {
+    uint32_t crc = 0xFFFFFFFFu;
+    for (size_t i = 0; i < len; i++) {
+        crc ^= data[i];
+        for (int b = 0; b < 8; b++) {
+            crc = (crc & 1u) ? ((crc >> 1) ^ 0xEDB88320u) : (crc >> 1);
+        }
+    }
+    return ~crc;
+}
+
+static void write_be32(FILE* f, uint32_t v) {
+    uint8_t b[4] = { (uint8_t)(v >> 24), (uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v };
+    fwrite(b, 1, 4, f);
+}
+
+static int write_png_chunk(FILE* f, const char tag[4], const uint8_t* data, uint32_t len) {
+    uint8_t* tmp = (uint8_t*)malloc(4u + len);
+    if (!tmp) return -1;
+    memcpy(tmp, tag, 4);
+    if (len > 0 && data) memcpy(tmp + 4, data, len);
+    uint32_t crc = png_crc32_buf(tmp, 4u + len);
+    free(tmp);
+    write_be32(f, len);
+    fwrite(tag, 1, 4, f);
+    if (len > 0 && data) fwrite(data, 1, len, f);
+    write_be32(f, crc);
+    return 0;
+}
+
+static int write_rgba_png(const char* path, const uint8_t* rgba, int w, int h) {
+    if (!path || !rgba || w <= 0 || h <= 0) return -1;
+    FILE* f = fopen(path, "wb");
+    if (!f) return -1;
+
+    static const uint8_t sig[8] = { 137, 80, 78, 71, 13, 10, 26, 10 };
+    fwrite(sig, 1, 8, f);
+
+    uint8_t ihdr[13] = {
+        (uint8_t)(w >> 24), (uint8_t)(w >> 16), (uint8_t)(w >> 8), (uint8_t)w,
+        (uint8_t)(h >> 24), (uint8_t)(h >> 16), (uint8_t)(h >> 8), (uint8_t)h,
+        8, 6, 0, 0, 0
+    };
+    write_png_chunk(f, "IHDR", ihdr, 13);
+
+    size_t row_bytes = 1u + (size_t)w * 4u;
+    size_t raw_len   = row_bytes * (size_t)h;
+    uint8_t* raw     = (uint8_t*)malloc(raw_len);
+    if (!raw) { fclose(f); return -1; }
+    for (int y = 0; y < h; y++) {
+        raw[(size_t)y * row_bytes] = 0; /* filter None */
+        memcpy(raw + (size_t)y * row_bytes + 1u, rgba + (size_t)y * (size_t)w * 4u, (size_t)w * 4u);
+    }
+
+    uint32_t s1 = 1u, s2 = 0u;
+    for (size_t i = 0; i < raw_len; i++) {
+        s1 = (s1 + raw[i]) % 65521u;
+        s2 = (s2 + s1) % 65521u;
+    }
+    uint32_t adler = (s2 << 16) | s1;
+
+    size_t max_blocks = (raw_len + 65534u) / 65535u;
+    if (max_blocks == 0) max_blocks = 1;
+    size_t zlen = 2u + max_blocks * 5u + raw_len + 4u;
+    uint8_t* zbuf = (uint8_t*)malloc(zlen);
+    if (!zbuf) { free(raw); fclose(f); return -1; }
+
+    size_t zp = 0;
+    zbuf[zp++] = 0x78; /* zlib CMF */
+    zbuf[zp++] = 0x01; /* zlib FLG */
+    size_t pos = 0;
+    while (pos < raw_len) {
+        size_t blk = raw_len - pos;
+        if (blk > 65535u) blk = 65535u;
+        uint8_t last = (pos + blk >= raw_len) ? 1u : 0u;
+        zbuf[zp++] = last;
+        zbuf[zp++] = (uint8_t)(blk & 0xFFu);
+        zbuf[zp++] = (uint8_t)((blk >> 8) & 0xFFu);
+        uint16_t nblk = (uint16_t)(~blk);
+        zbuf[zp++] = (uint8_t)(nblk & 0xFFu);
+        zbuf[zp++] = (uint8_t)((nblk >> 8) & 0xFFu);
+        memcpy(zbuf + zp, raw + pos, blk);
+        zp += blk;
+        pos += blk;
+    }
+    zbuf[zp++] = (uint8_t)(adler >> 24);
+    zbuf[zp++] = (uint8_t)(adler >> 16);
+    zbuf[zp++] = (uint8_t)(adler >> 8);
+    zbuf[zp++] = (uint8_t)adler;
+
+    write_png_chunk(f, "IDAT", zbuf, (uint32_t)zp);
+    write_png_chunk(f, "IEND", NULL, 0);
+
+    free(zbuf);
+    free(raw);
+    fclose(f);
+    return 0;
+}
+
+static void ensure_builtin_cached_for_export(int model_id) {
+    if (model_id < 0 || model_id >= FROG_CUSTOM_NUM_BUILTINS) return;
+    if (s_builtin_cache[model_id] || Game_running) return;
+    if (model_id == FROG_MODEL_CLASSIC || (model_id >= FROG_MODEL_MP_2 && model_id <= FROG_MODEL_MP_4)) {
+        peek_genm_wad_safe();
+    } else if (model_id >= FROG_MODEL_GOLD_FROG && model_id <= FROG_MODEL_BABY_RED) {
+        peek_gen_wad_safe();
+    } else if (model_id == FROG_MODEL_TURTLE) {
+        peek_options_wad_safe();
+    } else if (model_id == FROG_MODEL_LADY_FROG) {
+        peek_org_wad_safe();
+    } else if (model_id >= FROG_MODEL_SQUIRREL) {
+        peek_bonus_model_safe(model_id);
+    }
+}
+
+int FrogCustom_ExportModelObj(int model_id, char* out_dir, size_t out_dir_sz) {
+    if (model_id < 0 || model_id >= FROG_CUSTOM_NUM_BUILTINS || FrogCustom_IsBuiltInHidden(model_id)) {
+        return -1;
+    }
+    ensure_builtin_cached_for_export(model_id);
+
+    const MR_MOF* src_tmpl = s_builtin_cache[model_id];
+    MR_MOF* temp_clone = NULL;
+    if (!src_tmpl && model_id >= FROG_MODEL_MP_2 && model_id <= FROG_MODEL_MP_4 &&
+        s_builtin_cache[FROG_MODEL_CLASSIC]) {
+        temp_clone = clone_resolved_mof(s_builtin_cache[FROG_MODEL_CLASSIC]);
+        if (temp_clone) {
+            recolor_mof_skin(temp_clone, -1, 1,
+                             k_mp_frog_rgb[model_id][0],
+                             k_mp_frog_rgb[model_id][1],
+                             k_mp_frog_rgb[model_id][2],
+                             0, 255, 96, 0,
+                             0, 200, 164, 94,
+                             NULL, 0, 0);
+            src_tmpl = temp_clone;
+        }
+    }
+    if (!src_tmpl || src_tmpl->mm_extra == 0) {
+        if (temp_clone) free(temp_clone);
+        return -1;
+    }
+
+    char slug[64];
+    make_model_slug(FrogCustom_GetBuiltInName(model_id), slug);
+#ifdef _WIN32
+    _mkdir("exports");
+#endif
+    char dir_path[512];
+    snprintf(dir_path, sizeof(dir_path), "exports/%s", slug);
+#ifdef _WIN32
+    _mkdir(dir_path);
+#endif
+
+    char obj_path[512], mtl_path[512], png_path[512], txt_path[512];
+    snprintf(obj_path, sizeof(obj_path), "%s/model.obj", dir_path);
+    snprintf(mtl_path, sizeof(mtl_path), "%s/model.mtl", dir_path);
+    snprintf(png_path, sizeof(png_path), "%s/skin.png", dir_path);
+    snprintf(txt_path, sizeof(txt_path), "%s/HOW_TO_EDIT.txt", dir_path);
+
+    FILE* f_obj = fopen(obj_path, "w");
+    FILE* f_mtl = fopen(mtl_path, "w");
+    if (!f_obj || !f_mtl) {
+        if (f_obj) fclose(f_obj);
+        if (f_mtl) fclose(f_mtl);
+        if (temp_clone) free(temp_clone);
+        return -1;
+    }
+
+    fprintf(f_obj, "# Exported from Frogger (1997) Recomp: %s\n", FrogCustom_GetBuiltInName(model_id));
+    fprintf(f_obj, "mtllib model.mtl\n");
+
+    uint8_t*  exp_atlas = (uint8_t*)malloc(FROG_PREV_ATLAS_DIM * FROG_PREV_ATLAS_DIM * 4);
+    MR_USHORT exp_tile_img[FROG_PREV_ATLAS_MAX_TILES];
+    int       exp_tile_cnt = 0;
+    if (exp_atlas) memset(exp_atlas, 255, FROG_PREV_ATLAS_DIM * FROG_PREV_ATLAS_DIM * 4);
+
+    typedef struct { uint8_t r, g, b; } MatRgb;
+    MatRgb mats[256];
+    int mat_cnt = 0;
+    int has_tex_faces = 0;
+
+    const MR_PART* parts = (const MR_PART*)(src_tmpl + 1);
+    int v_offset = 1;
+    int vt_count = 0;
+
+    for (MR_ULONG pi = 0; pi < src_tmpl->mm_extra; pi++) {
+        const MR_PART* pt = &parts[pi];
+        if (!pt->mp_partcel_ptr || !pt->mp_partcel_ptr[0].mp_vert_ptr || pt->mp_verts == 0) continue;
+        const MR_SVEC* verts = pt->mp_partcel_ptr[0].mp_vert_ptr;
+        for (MR_USHORT vi = 0; vi < pt->mp_verts; vi++) {
+            float x =  (float)verts[vi].vx / 128.0f;
+            float y = -(float)verts[vi].vy / 128.0f;
+            float z = -(float)verts[vi].vz / 128.0f;
+            fprintf(f_obj, "v %.5f %.5f %.5f\n", x, y, z);
+        }
+
+        if (pt->mp_prim_ptr && pt->mp_prims > 0) {
+            const MR_ULONG* p = pt->mp_prim_ptr;
+            MR_USHORT rem = pt->mp_prims;
+            while (rem > 0) {
+                const MR_MPRIM_HEADER* hdr = (const MR_MPRIM_HEADER*)p;
+                MR_USHORT type = hdr->mm_type, count = hdr->mm_count;
+                if (count == 0 || count > rem || type > MR_MPRIMID_GE4) break;
+                p++;
+                size_t step = (size_t)MRPrim_type_mod_sizes[type];
+                for (MR_USHORT k = 0; k < count; k++) {
+                    int is_quad = (type == MR_MPRIMID_F4 || type == MR_MPRIMID_FT4 ||
+                                   type == MR_MPRIMID_G4 || type == MR_MPRIMID_GT4 ||
+                                   type == MR_MPRIMID_E4 || type == MR_MPRIMID_GE4);
+                    int is_tex = (type == MR_MPRIMID_FT3 || type == MR_MPRIMID_FT4 ||
+                                  type == MR_MPRIMID_GT3 || type == MR_MPRIMID_GT4);
+                    MR_USHORT p0 = 0, p1 = 0, p2 = 0, p3 = 0, img_id = 0;
+                    uint8_t cr = 128, cg = 128, cb = 128;
+                    uint8_t u0 = 0, v0 = 0, u1 = 0, v1 = 0, u2 = 0, v2 = 0, u3 = 0, v3 = 0;
+
+                    if (type == MR_MPRIMID_F3) {
+                        const MR_MPRIM_F3* pr = (const MR_MPRIM_F3*)p;
+                        p0 = pr->mp_p0; p1 = pr->mp_p1; p2 = pr->mp_p2;
+                        cr = pr->mp_cvec.r; cg = pr->mp_cvec.g; cb = pr->mp_cvec.b;
+                    } else if (type == MR_MPRIMID_F4) {
+                        const MR_MPRIM_F4* pr = (const MR_MPRIM_F4*)p;
+                        p0 = pr->mp_p0; p1 = pr->mp_p1; p2 = pr->mp_p2; p3 = pr->mp_p3;
+                        cr = pr->mp_cvec.r; cg = pr->mp_cvec.g; cb = pr->mp_cvec.b;
+                    } else if (type == MR_MPRIMID_G3) {
+                        const MR_MPRIM_G3* pr = (const MR_MPRIM_G3*)p;
+                        p0 = pr->mp_p0; p1 = pr->mp_p1; p2 = pr->mp_p2;
+                        cr = pr->mp_cvec.r; cg = pr->mp_cvec.g; cb = pr->mp_cvec.b;
+                    } else if (type == MR_MPRIMID_G4) {
+                        const MR_MPRIM_G4* pr = (const MR_MPRIM_G4*)p;
+                        p0 = pr->mp_p0; p1 = pr->mp_p1; p2 = pr->mp_p2; p3 = pr->mp_p3;
+                        cr = pr->mp_cvec.r; cg = pr->mp_cvec.g; cb = pr->mp_cvec.b;
+                    } else if (type == MR_MPRIMID_FT3) {
+                        const MR_MPRIM_FT3* pr = (const MR_MPRIM_FT3*)p;
+                        p0 = pr->mp_p0; p1 = pr->mp_p1; p2 = pr->mp_p2; img_id = pr->mp_image_id;
+                        u0 = pr->mp_u0; v0 = pr->mp_v0; u1 = pr->mp_u1; v1 = pr->mp_v1; u2 = pr->mp_u2; v2 = pr->mp_v2;
+                        cr = pr->mp_cvec.r; cg = pr->mp_cvec.g; cb = pr->mp_cvec.b;
+                    } else if (type == MR_MPRIMID_FT4) {
+                        const MR_MPRIM_FT4* pr = (const MR_MPRIM_FT4*)p;
+                        p0 = pr->mp_p0; p1 = pr->mp_p1; p2 = pr->mp_p2; p3 = pr->mp_p3; img_id = pr->mp_image_id;
+                        u0 = pr->mp_u0; v0 = pr->mp_v0; u1 = pr->mp_u1; v1 = pr->mp_v1;
+                        u2 = pr->mp_u2; v2 = pr->mp_v2; u3 = pr->mp_u3; v3 = pr->mp_v3;
+                        cr = pr->mp_cvec.r; cg = pr->mp_cvec.g; cb = pr->mp_cvec.b;
+                    } else if (type == MR_MPRIMID_GT3) {
+                        const MR_MPRIM_GT3* pr = (const MR_MPRIM_GT3*)p;
+                        p0 = pr->mp_p0; p1 = pr->mp_p1; p2 = pr->mp_p2; img_id = pr->mp_image_id;
+                        u0 = pr->mp_u0; v0 = pr->mp_v0; u1 = pr->mp_u1; v1 = pr->mp_v1; u2 = pr->mp_u2; v2 = pr->mp_v2;
+                        cr = pr->mp_cvec.r; cg = pr->mp_cvec.g; cb = pr->mp_cvec.b;
+                    } else if (type == MR_MPRIMID_GT4) {
+                        const MR_MPRIM_GT4* pr = (const MR_MPRIM_GT4*)p;
+                        p0 = pr->mp_p0; p1 = pr->mp_p1; p2 = pr->mp_p2; p3 = pr->mp_p3; img_id = pr->mp_image_id;
+                        u0 = pr->mp_u0; v0 = pr->mp_v0; u1 = pr->mp_u1; v1 = pr->mp_v1;
+                        u2 = pr->mp_u2; v2 = pr->mp_v2; u3 = pr->mp_u3; v3 = pr->mp_v3;
+                        cr = pr->mp_cvec.r; cg = pr->mp_cvec.g; cb = pr->mp_cvec.b;
+                    } else {
+                        p += step;
+                        continue;
+                    }
+
+                    if (p0 >= pt->mp_verts || p1 >= pt->mp_verts || p2 >= pt->mp_verts ||
+                        (is_quad && p3 >= pt->mp_verts)) {
+                        p += step;
+                        continue;
+                    }
+
+                    int slot = (is_tex && exp_atlas) ? decode_ps1_tex_into_atlas(img_id, exp_atlas, exp_tile_img, &exp_tile_cnt) : -1;
+                    if (slot >= 0) {
+                        const MR_TEXTURE* tx = MRTexture_list_ptr[img_id];
+                        float rx = (tx && tx->te_w > 1) ? (float)tx->te_w : 1.0f;
+                        float ry = (tx && tx->te_h > 1) ? (float)tx->te_h : 1.0f;
+                        float tu0 = (tx ? (float)(u0 - tx->te_u0) : 0.0f) / rx;
+                        float tv0 = (tx ? (float)(v0 - tx->te_v0) : 0.0f) / ry;
+                        float tu1 = (tx ? (float)(u1 - tx->te_u0) : 0.0f) / rx;
+                        float tv1 = (tx ? (float)(v1 - tx->te_v0) : 0.0f) / ry;
+                        float tu2 = (tx ? (float)(u2 - tx->te_u0) : 0.0f) / rx;
+                        float tv2 = (tx ? (float)(v2 - tx->te_v0) : 0.0f) / ry;
+                        float tu3 = (tx ? (float)(u3 - tx->te_u0) : 0.0f) / rx;
+                        float tv3 = (tx ? (float)(v3 - tx->te_v0) : 0.0f) / ry;
+                        float col_off = (float)(slot % FROG_PREV_ATLAS_TILES_PER_ROW) / (float)FROG_PREV_ATLAS_TILES_PER_ROW;
+                        float row_off = (float)(slot / FROG_PREV_ATLAS_TILES_PER_ROW) / (float)FROG_PREV_ATLAS_TILES_PER_ROW;
+                        float tscale  = 1.0f / (float)FROG_PREV_ATLAS_TILES_PER_ROW;
+                        float au0 = col_off + tu0 * tscale, av0 = 1.0f - (row_off + tv0 * tscale);
+                        float au1 = col_off + tu1 * tscale, av1 = 1.0f - (row_off + tv1 * tscale);
+                        float au2 = col_off + tu2 * tscale, av2 = 1.0f - (row_off + tv2 * tscale);
+                        float au3 = col_off + tu3 * tscale, av3 = 1.0f - (row_off + tv3 * tscale);
+
+                        has_tex_faces = 1;
+                        fprintf(f_obj, "usemtl skin_tex\n");
+                        fprintf(f_obj, "vt %.5f %.5f\nvt %.5f %.5f\nvt %.5f %.5f\n", au0, av0, au1, av1, au2, av2);
+                        int t0 = vt_count + 1, t1 = vt_count + 2, t2 = vt_count + 3;
+                        vt_count += 3;
+                        fprintf(f_obj, "f %d/%d %d/%d %d/%d\n",
+                                v_offset + p0, t0, v_offset + p2, t2, v_offset + p1, t1);
+                        if (is_quad) {
+                            fprintf(f_obj, "vt %.5f %.5f\n", au3, av3);
+                            int t3 = vt_count + 1;
+                            vt_count += 1;
+                            fprintf(f_obj, "f %d/%d %d/%d %d/%d\n",
+                                    v_offset + p1, t1, v_offset + p2, t2, v_offset + p3, t3);
+                        }
+                    } else {
+                        uint8_t qr = (uint8_t)(cr & 0xFCu), qg = (uint8_t)(cg & 0xFCu), qb = (uint8_t)(cb & 0xFCu);
+                        int mi = -1;
+                        for (int m = 0; m < mat_cnt; m++) {
+                            if (mats[m].r == qr && mats[m].g == qg && mats[m].b == qb) { mi = m; break; }
+                        }
+                        if (mi < 0 && mat_cnt < 256) {
+                            mi = mat_cnt++;
+                            mats[mi].r = qr; mats[mi].g = qg; mats[mi].b = qb;
+                        }
+                        if (mi >= 0) {
+                            fprintf(f_obj, "usemtl mat_%02x%02x%02x\n",
+                                    (unsigned)mats[mi].r, (unsigned)mats[mi].g, (unsigned)mats[mi].b);
+                        }
+                        fprintf(f_obj, "f %d %d %d\n", v_offset + p0, v_offset + p2, v_offset + p1);
+                        if (is_quad) {
+                            fprintf(f_obj, "f %d %d %d\n", v_offset + p1, v_offset + p2, v_offset + p3);
+                        }
+                    }
+                    p += step;
+                }
+                rem = (MR_USHORT)(rem - count);
+            }
+        }
+        v_offset += (int)pt->mp_verts;
+    }
+
+    if (has_tex_faces && exp_atlas) {
+        fprintf(f_mtl, "newmtl skin_tex\nKd 1.000 1.000 1.000\nmap_Kd skin.png\n\n");
+        write_rgba_png(png_path, exp_atlas, FROG_PREV_ATLAS_DIM, FROG_PREV_ATLAS_DIM);
+    }
+    for (int m = 0; m < mat_cnt; m++) {
+        fprintf(f_mtl, "newmtl mat_%02x%02x%02x\nKd %.4f %.4f %.4f\n\n",
+                (unsigned)mats[m].r, (unsigned)mats[m].g, (unsigned)mats[m].b,
+                (float)mats[m].r / 255.0f, (float)mats[m].g / 255.0f, (float)mats[m].b / 255.0f);
+    }
+
+    fclose(f_obj);
+    fclose(f_mtl);
+    if (exp_atlas) free(exp_atlas);
+    if (temp_clone) free(temp_clone);
+
+    FILE* f_txt = fopen(txt_path, "w");
+    if (f_txt) {
+        fprintf(f_txt,
+                "Frogger (1997) Recomp - Exported Model: %s\n"
+                "====================================================\n"
+                "Files:\n"
+                "  model.obj  - Wavefront OBJ mesh\n"
+                "  model.mtl  - Material colors\n"
+                "  skin.png   - Texture atlas (included for textured frog models)\n\n"
+                "Free 3D Editors (recommended for PS1-spec low-poly editing):\n"
+                "  - Blender (https://www.blender.org) - Free, open-source 3D editor\n"
+                "  - Blockbench (https://www.blockbench.net) - Free, lightweight low-poly editor\n\n"
+                "How to re-import into Frogger (1997) Recomp:\n"
+                "  1. Edit model.obj (keep within 2,048 vertices, 1,024 polygons, and 512 KB).\n"
+                "  2. Copy your edited folder to: mods/frogs/<your_pack_name>/\n"
+                "     (using only A-Z, a-z, 0-9, _, - in the folder name).\n"
+                "  3. Launch the game and select your pack in Options -> Gameplay -> Frog Customizer.\n",
+                FrogCustom_GetBuiltInName(model_id));
+        fclose(f_txt);
+    }
+
+    if (out_dir && out_dir_sz > 0) {
+        snprintf(out_dir, out_dir_sz, "%s", dir_path);
+    }
+    return 0;
+}
+
+int FrogCustom_ExportAllBuiltins(void) {
+    int count = 0;
+    for (int i = 0; i < FROG_CUSTOM_NUM_BUILTINS; i++) {
+        if (FrogCustom_IsBuiltInHidden(i)) continue;
+        if (FrogCustom_ExportModelObj(i, NULL, 0) == 0) {
+            count++;
+        }
+    }
+    printf("[FrogCustom] Exported %d built-in models to exports/\n", count);
+    fflush(stdout);
+    return count;
 }

@@ -29,8 +29,8 @@ extern void FroggerWin32_SetAutoTileSuppressSave(int suppress);
 /* Wire protocol constants */
 #define NET_MAGIC            0x46524737u /* "FRG7" */
 #define NET_BEACON_MAGIC     0x46524742u /* "FRGB" */
-#define NET_PROTO_VER        2u
-#define NET_APPEARANCE_WIRE  32
+#define NET_PROTO_VER        3u
+#define NET_APPEARANCE_WIRE  36
 #define NET_HEADER_SIZE      12
 #define NET_MAX_PAYLOAD      256
 #define NET_RECV_BUF_SIZE    2048
@@ -212,26 +212,36 @@ static void pack_appearance(uint8_t dst[NET_APPEARANCE_WIRE], const FroggerFrogC
         FrogCustom_SetDefaultCfg(&a);
     }
     memset(dst, 0, NET_APPEARANCE_WIRE);
-    dst[0] = a.rgb_enabled ? 1u : 0u;
+    dst[0] = a.rgb_enabled & (FROG_CUSTOM_FLAG_PRIMARY_RGB | FROG_CUSTOM_FLAG_STRIPE_RGB | FROG_CUSTOM_FLAG_FEET_RGB);
     dst[1] = a.r;
     dst[2] = a.g;
     dst[3] = a.b;
     dst[4] = a.model_id;
-    dst[5] = 0;
-    dst[6] = 0;
-    dst[7] = 0;
-    memcpy(dst + 8, a.mod_name, FROG_CUSTOM_MOD_NAME_LEN);
+    dst[5] = a.stripe_r;
+    dst[6] = a.stripe_g;
+    dst[7] = a.stripe_b;
+    dst[8] = a.feet_r;
+    dst[9] = a.feet_g;
+    dst[10] = a.feet_b;
+    dst[11] = 0;
+    memcpy(dst + 12, a.mod_name, FROG_CUSTOM_MOD_NAME_LEN);
 }
 
 static void unpack_appearance(const uint8_t src[NET_APPEARANCE_WIRE], FroggerFrogCustomCfg* dst) {
     if (!dst) return;
     memset(dst, 0, sizeof(*dst));
-    dst->rgb_enabled = src[0] ? 1u : 0u;
+    dst->rgb_enabled = src[0] & (FROG_CUSTOM_FLAG_PRIMARY_RGB | FROG_CUSTOM_FLAG_STRIPE_RGB | FROG_CUSTOM_FLAG_FEET_RGB);
     dst->r           = src[1];
     dst->g           = src[2];
     dst->b           = src[3];
     dst->model_id    = src[4];
-    memcpy(dst->mod_name, src + 8, FROG_CUSTOM_MOD_NAME_LEN);
+    dst->stripe_r    = src[5];
+    dst->stripe_g    = src[6];
+    dst->stripe_b    = src[7];
+    dst->feet_r      = src[8];
+    dst->feet_g      = src[9];
+    dst->feet_b      = src[10];
+    memcpy(dst->mod_name, src + 12, FROG_CUSTOM_MOD_NAME_LEN);
     dst->mod_name[FROG_CUSTOM_MOD_NAME_LEN - 1] = '\0';
     FrogCustom_SanitizeCfg(dst);
 }

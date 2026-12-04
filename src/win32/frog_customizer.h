@@ -4,6 +4,7 @@
 /* Strictly <stdint.h> only: safe to include from both src/game/*.C (PS1 SYSTEM.H)
  * and src/win32/*.c (SDL2/GLAD) with zero macro or type collisions. */
 #include <stdint.h>
+#include <stddef.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -11,9 +12,13 @@ extern "C" {
 
 #define FROG_CUSTOM_MOD_NAME_LEN     24
 #define FROG_CUSTOM_MAX_MODS         32
-#define FROG_CUSTOM_NUM_BUILTINS     29
+#define FROG_CUSTOM_NUM_BUILTINS     31
 #define FROG_CUSTOM_NUM_PRESETS      8
 #define FROG_CUSTOM_NUM_SAVED_COLORS 8
+
+#define FROG_CUSTOM_FLAG_PRIMARY_RGB 0x01u
+#define FROG_CUSTOM_FLAG_STRIPE_RGB  0x02u
+#define FROG_CUSTOM_FLAG_FEET_RGB    0x04u
 
 typedef struct {
     uint8_t used;
@@ -51,17 +56,25 @@ typedef enum {
     FROG_MODEL_BULLDOZER   = 25, /* Stage 1 Bulldozer (RES_ORG_BULL_DOZER_XMR) */
     FROG_MODEL_CAR_BLUE    = 26, /* Stage 1 Blue Car (RES_ORG_CAR_BLUE_XMR) */
     FROG_MODEL_CAR_PURPLE  = 27, /* Stage 1 Purple Car (RES_ORG_CAR_PURPLE_XMR) */
-    FROG_MODEL_CAR_ORANGE  = 28  /* Stage 1 Orange Car (RES_ORG_CAR_ORANGE_XMR) */
+    FROG_MODEL_CAR_ORANGE  = 28, /* Stage 1 Orange Car (RES_ORG_CAR_ORANGE_XMR) */
+    FROG_MODEL_MONKEY      = 29, /* Jungle Monkey (RES_JUN_MONKEY_XAR) */
+    FROG_MODEL_BOW_WOW     = 30  /* Suburbia Bow Wow Dog (RES_SUB_DOG_XAR) */
 } FrogBuiltInModelId;
 
 /* Per-player customizer config (persisted in frogger.ini [FrogCustomizer] and synced over TCP) */
 typedef struct {
-    uint8_t rgb_enabled;                     /* 0 = default model colors, 1 = selective RGB skin */
+    uint8_t rgb_enabled;                     /* bit 0: primary RGB, bit 1: back stripe RGB, bit 2: feet soles RGB */
     uint8_t r;                               /* 0..255 */
     uint8_t g;                               /* 0..255 */
     uint8_t b;                               /* 0..255 */
-    uint8_t model_id;                        /* 0..28 built-in, or 0xFF when mod_name is active */
-    uint8_t pad[3];
+    uint8_t model_id;                        /* 0..30 built-in, or 0xFF when mod_name is active */
+    uint8_t stripe_r;                        /* Secondary / Back Stripe R (0..255) */
+    uint8_t stripe_g;                        /* Secondary / Back Stripe G (0..255) */
+    uint8_t stripe_b;                        /* Secondary / Back Stripe B (0..255) */
+    uint8_t feet_r;                          /* Feet Soles R (0..255) */
+    uint8_t feet_g;                          /* Feet Soles G (0..255) */
+    uint8_t feet_b;                          /* Feet Soles B (0..255) */
+    uint8_t pad;
     char    mod_name[FROG_CUSTOM_MOD_NAME_LEN]; /* Sanitized [A-Za-z0-9_-] folder under mods/frogs/ */
 } FroggerFrogCustomCfg;
 
@@ -93,6 +106,10 @@ const char* FrogCustom_GetBuiltInName(int model_id);
 const char* FrogCustom_GetAnimStatusText(const FroggerFrogCustomCfg* cfg);
 const char* FrogCustom_GetPresetName(int preset_idx);
 void        FrogCustom_GetPresetRGB(int preset_idx, uint8_t* r, uint8_t* g, uint8_t* b);
+int         FrogCustom_SupportsStripeColor(int model_id);
+int         FrogCustom_IsBuiltInHidden(int model_id);
+int         FrogCustom_ExportModelObj(int model_id, char* out_dir, size_t out_dir_sz);
+int         FrogCustom_ExportAllBuiltins(void);
 
 /* WAD model template caching & gameplay hooks (called from src/game/*.C) */
 int         FrogCustom_IsPeekingWad(void);

@@ -31,7 +31,7 @@ High-FPS Interpolation • True 16:9 Widescreen • 1981 Arcade Mode • 4-Playe
 | :---: | :---: |
 | ![4-Player Multiplayer](docs/screenshots/4p_multiplayer.png) | ![Suburbia HD](docs/screenshots/suburbia_hd.png) |
 
-| 3D Frog Customizer (29 Models + RGB Tint + Saved Colors) | Host Network / Multi-Monitor Lobby |
+| 3D Frog Customizer (30 Models + Dual-Tone RGB + OBJ Export) | Host Network / Multi-Monitor Lobby |
 | :---: | :---: |
 | ![3D Frog Customizer](docs/screenshots/frog_customizer.png) | ![Network Lobby](docs/screenshots/network_lobby.png) |
 
@@ -59,10 +59,10 @@ High-FPS Interpolation • True 16:9 Widescreen • 1981 Arcade Mode • 4-Playe
 - **Native TCP/IP Lockstep Networking** – Host or join matches over LAN/Internet (TCP port `2302`, UDP LAN discovery `2303`) with full single-viewport camera & HUD per player (`1UP`–`4UP`), causal state-hash desync verification, and non-freezing local Pause.
 - **Single-PC Multi-Monitor Launcher** – Click **Launch 2nd Screen** in the Host Lobby to spawn a synchronized 2nd full-viewport window on another monitor (or side-by-side) with dedicated gamepad isolation (`--pad`) and muted secondary BGM (`--mute-bgm`).
 
-### 3D Frog Customizer – 29 Playable Models, Universal RGB Tinting & Saved Colors
-- **29 Built-In Playable Models (`--frog-model 0..28`)** – Play as Classic Frogger, MP Frogs 2–4 (Pink / Yellow / Cyan), Golden Frog, all 5 Baby Frogs, Pond Turtle, Lady Frog, 11 bonus animals & props (Squirrel, Swan, Owl, Crocodile, Bat, Rat, Lawn Mower, Oil Drum, Balloon, Build 06 Scorpion), and **all 7 Stage 1 Retro vehicles** (Frogger Truck, Green Truck, Retro Lorry, Bulldozer, Blue Car, Purple Car, Orange Car) – all with bit-identical retail collision hitboxes.
-- **Universal RGB Tinting & 8 Saved Color Slots** – Frogs keep selective skin-only recoloring (preserving white eyes and red tongue), while vehicles, animals, and props get full multiplicative RGB tinting so textures and details stay sharp. Save and reload up to **8 reusable RGB color slots** (`saved_color_1..8` in `frogger.ini`); active appearance always resets to **Classic Green Frogger** upon startup.
-- **Custom Mod Packs (`mods/frogs/<pack>/`)** – Drop a PNG skin, Wavefront `.obj` mesh, or native PS1 `.mof`/`.xmr` into `mods/frogs/` to play as custom models locally or over Network Race.
+### 3D Frog Customizer – 30 Playable Models, Dual-Tone RGB, Model Export & Saved Colors
+- **30 Built-In Playable Models (`--frog-model 0..30`)** – Play as Classic Frogger, MP Frogs 2–4 (Pink / Yellow / Cyan), Golden Frog, all 5 Baby Frogs, Pond Turtle, Lady Frog, 12 bonus animals & props (Squirrel, Swan, Owl, Crocodile, Bat, Rat, Lawn Mower, Oil Drum, Balloon, Jungle Monkey, Bow Wow Dog), and **all 7 Stage 1 Retro vehicles** (Frogger Truck, Green Truck, Retro Lorry, Bulldozer, Blue Car, Purple Car, Orange Car) – all with bit-identical retail collision hitboxes.
+- **Primary Skin, Back Stripe & Feet Soles RGB Tinting + 8 Saved Color Slots** – Frogs keep selective skin-only recoloring (preserving white eyes and red tongue) plus independent **Color Targets** (`PRIMARY SKIN`, `BACK STRIPE` via `--frog-stripe R,G,B`, and `FEET SOLES` via `--frog-feet R,G,B`) so you can keep or recolor Frogger's back stripe and feet soles separately. Vehicles, animals, and props get full multiplicative RGB tinting so textures and details stay sharp. Save and reload up to **8 reusable RGB color slots** (`saved_color_1..8` in `frogger.ini`); active appearance always resets to **Classic Green Frogger** upon startup.
+- **Custom Mod Packs (`mods/frogs/<pack>/`) & Model Export (`exports/`)** – Export any built-in model to Wavefront `.obj` (+ `.mtl` and `skin.png` where applicable) via **Export Model (.obj)** in the Customizer or `frogger.exe --export-models`, edit it in free PS1-friendly tools like **Blender** or **Blockbench**, and drop your PNG skin, `.obj` mesh, or native `.mof`/`.xmr` into `mods/frogs/` to play locally or over Network Race.
 
 ### Quality of Life, Saves & Toggleable Restored Mode
 - **Native PS1 Disc Audio & FMV Playback** – Streams all original PlayStation 1 XA-ADPCM music tracks (`L_TUNES1..5.STR`) and MDEC v2 `.STR` FMV cutscenes (`HASLOGO.STR`, `INTRO.STR`, `OUTRO.STR`, `CREDITS.STR`) directly from your `.bin` disc image with zero external WAV or video files required. Toggle **Skip FMV** in **Options -> Gameplay & Saves** (or in RecompLauncher) to watch or skip cutscenes.

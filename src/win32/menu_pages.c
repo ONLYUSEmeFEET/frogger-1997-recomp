@@ -118,10 +118,11 @@ enum {
     GP_ROW_COUNT
 };
 
-/* Frog Customizer rows (Phase 2C.3) */
+/* Frog Customizer rows (Phase 2C.3 + v2 Secondary Stripe & Export) */
 enum {
     CUST_ROW_PLAYER = 0,
     CUST_ROW_MODEL,
+    CUST_ROW_TARGET,
     CUST_ROW_RGB_EN,
     CUST_ROW_PRESET,
     CUST_ROW_R,
@@ -129,12 +130,17 @@ enum {
     CUST_ROW_B,
     CUST_ROW_SAVED_SLOT,
     CUST_ROW_SAVE_COLOR,
+    CUST_ROW_EXPORT,
     CUST_ROW_RESET,
     CUST_ROW_BACK,
     CUST_ROW_COUNT
 };
 
+#define CUST_ROW_Y0 (22.0f + 48.0f)
+#define CUST_ROW_H  30.0f
+
 static int s_cust_saved_slot = 0;
+static int s_cust_target     = 0; /* 0 = Primary Skin, 1 = Belly / Stripe */
 extern void FroggerWin32_CommitSavedColors(void);
 
 /* Cheats tab rows */
@@ -435,13 +441,40 @@ void FroggerMenuUI_OpenAudio(void) {
     UI_SetActiveDrawCallback(menu_pages_draw);
 }
 
+static int customizer_target_mode(const FroggerFrogCustomCfg* fc) {
+    if (!fc || s_cust_target == 0) return 0;
+    if (fc->mod_name[0] != '\0') return 0;
+    if (!FrogCustom_SupportsStripeColor((int)fc->model_id)) return 0;
+    return (s_cust_target == 2) ? 2 : 1;
+}
+
+static uint8_t customizer_target_flag(int mode) {
+    if (mode == 1) return FROG_CUSTOM_FLAG_STRIPE_RGB;
+    if (mode == 2) return FROG_CUSTOM_FLAG_FEET_RGB;
+    return FROG_CUSTOM_FLAG_PRIMARY_RGB;
+}
+
+static void customizer_target_ptrs(FroggerFrogCustomCfg* fc, int mode,
+                                   uint8_t** out_r, uint8_t** out_g, uint8_t** out_b) {
+    if (mode == 1) {
+        *out_r = &fc->stripe_r; *out_g = &fc->stripe_g; *out_b = &fc->stripe_b;
+    } else if (mode == 2) {
+        *out_r = &fc->feet_r; *out_g = &fc->feet_g; *out_b = &fc->feet_b;
+    } else {
+        *out_r = &fc->r; *out_g = &fc->g; *out_b = &fc->b;
+    }
+}
+
 static void customizer_sync_preset_for_player(void) {
-    const FroggerFrogCustomCfg* fc = &g_frogger_cfg.frog_custom[s_cust_player];
+    FroggerFrogCustomCfg* fc = &g_frogger_cfg.frog_custom[s_cust_player];
+    int mode = customizer_target_mode(fc);
+    uint8_t *cr = NULL, *cg = NULL, *cb = NULL;
+    customizer_target_ptrs(fc, mode, &cr, &cg, &cb);
     s_cust_preset = 0;
     for (int i = 0; i < FROG_CUSTOM_NUM_PRESETS; i++) {
         uint8_t pr = 0, pg = 0, pb = 0;
         FrogCustom_GetPresetRGB(i, &pr, &pg, &pb);
-        if (fc->r == pr && fc->g == pg && fc->b == pb) {
+        if (*cr == pr && *cg == pg && *cb == pb) {
             s_cust_preset = i;
             break;
         }
@@ -454,6 +487,7 @@ void FroggerMenuUI_OpenCustomizer(int player_idx, int lock_player_net) {
     s_cust_player      = player_idx;
     s_cust_net_lock    = lock_player_net ? 1 : 0;
     s_cust_row         = lock_player_net ? CUST_ROW_MODEL : CUST_ROW_PLAYER;
+    s_cust_target      = 0;
     customizer_sync_preset_for_player();
     s_qa_close_req     = 0;
     s_cust_return_mode = lock_player_net ? MENU_UI_NONE :
@@ -1494,11 +1528,19 @@ static int customizer_get_choice_index(const FroggerFrogCustomCfg* fc) {
     return 0;
 }
 
-static void customizer_apply_choice_index(FroggerFrogCustomCfg* fc, int idx) {
+static void customizer_apply_choice_index(FroggerFrogCustomCfg* fc, int idx, int step_dir) {
     int mod_cnt = FrogCustomGL_GetModCount();
     int total   = FROG_CUSTOM_NUM_BUILTINS + mod_cnt;
     if (total <= 0) total = FROG_CUSTOM_NUM_BUILTINS;
-    idx = ((idx % total) + total) % total;
+    int dir = (step_dir < 0) ? -1 : 1;
+    for (int tries = 0; tries < total; tries++) {
+        idx = ((idx % total) + total) % total;
+        if (idx < FROG_CUSTOM_NUM_BUILTINS && FrogCustom_IsBuiltInHidden(idx)) {
+            idx += dir;
+            continue;
+        }
+        break;
+    }
     if (idx < FROG_CUSTOM_NUM_BUILTINS) {
         fc->model_id    = (uint8_t)idx;
         fc->mod_name[0] = '\0';
@@ -1536,7 +1578,7 @@ int FroggerMenuUI_UpdateCustomizer(int is_pause) {
     /* Mouse row hover/click + R/G/B slider dragging on Frog Customizer */
     {
         static int s_cust_slider_dirty = 0;
-        float lx = 44.0f + 18.0f, lw = 516.0f, ry0 = 22.0f + 50.0f, rh = 34.0f;
+        float lx = 44.0f + 18.0f, lw = 516.0f, ry0 = CUST_ROW_Y0, rh = CUST_ROW_H;
         float slx = lx + 178.0f, slw = 248.0f;
         int slider_handled = 0;
 
@@ -1552,11 +1594,14 @@ int FroggerMenuUI_UpdateCustomizer(int is_pause) {
                     if (t > 1.0f) t = 1.0f;
                     uint8_t nv = (uint8_t)(t * 255.0f + 0.5f);
                     FroggerFrogCustomCfg* fc_m = &g_frogger_cfg.frog_custom[s_cust_player];
-                    uint8_t* ch = (r == CUST_ROW_R) ? &fc_m->r :
-                                  (r == CUST_ROW_G) ? &fc_m->g : &fc_m->b;
-                    if (*ch != nv || !fc_m->rgb_enabled) {
+                    int mode = customizer_target_mode(fc_m);
+                    uint8_t flag = customizer_target_flag(mode);
+                    uint8_t *mr = NULL, *mg = NULL, *mb = NULL;
+                    customizer_target_ptrs(fc_m, mode, &mr, &mg, &mb);
+                    uint8_t* ch = (r == CUST_ROW_R) ? mr : (r == CUST_ROW_G) ? mg : mb;
+                    if (*ch != nv || !(fc_m->rgb_enabled & flag)) {
                         *ch = nv;
-                        fc_m->rgb_enabled = 1;
+                        fc_m->rgb_enabled |= flag;
                         customizer_sync_preset_for_player();
                         FrogCustom_MarkPreviewDirty();
                         s_cust_slider_dirty = 1;
@@ -1605,6 +1650,10 @@ int FroggerMenuUI_UpdateCustomizer(int is_pause) {
 
     int delta = trig[NAV_RIGHT] ? +1 : (trig[NAV_LEFT] ? -1 : 0);
     FroggerFrogCustomCfg* fc = &g_frogger_cfg.frog_custom[s_cust_player];
+    int mode = customizer_target_mode(fc);
+    uint8_t active_flag = customizer_target_flag(mode);
+    uint8_t *active_r = NULL, *active_g = NULL, *active_b = NULL;
+    customizer_target_ptrs(fc, mode, &active_r, &active_g, &active_b);
 
     switch (s_cust_row) {
         case CUST_ROW_PLAYER:
@@ -1618,16 +1667,33 @@ int FroggerMenuUI_UpdateCustomizer(int is_pause) {
 
         case CUST_ROW_MODEL:
             if (delta || trig[NAV_CONFIRM]) {
+                int step = delta ? delta : +1;
                 int cur = customizer_get_choice_index(fc);
-                customizer_apply_choice_index(fc, cur + (delta ? delta : +1));
+                customizer_apply_choice_index(fc, cur + step, step);
+                customizer_sync_preset_for_player();
                 customizer_commit_change();
                 FroggerWin32_PlayMenuHopSfx();
             }
             break;
 
+        case CUST_ROW_TARGET:
+            if (delta || trig[NAV_CONFIRM]) {
+                if (fc->mod_name[0] == '\0' && FrogCustom_SupportsStripeColor((int)fc->model_id)) {
+                    int step = delta ? delta : +1;
+                    s_cust_target = (s_cust_target + step + 3) % 3;
+                    customizer_sync_preset_for_player();
+                    FroggerWin32_PlayMenuHopSfx();
+                } else {
+                    s_cust_target = 0;
+                    FroggerWin32_PlayMenuHopSfx();
+                    UI_ShowToast("STRIPE / FEET COLORS ONLY APPLY TO FROG MODELS", 1.8);
+                }
+            }
+            break;
+
         case CUST_ROW_RGB_EN:
             if (delta || trig[NAV_CONFIRM]) {
-                fc->rgb_enabled = fc->rgb_enabled ? 0 : 1;
+                fc->rgb_enabled ^= active_flag;
                 customizer_commit_change();
                 FroggerWin32_PlayMenuHopSfx();
             }
@@ -1636,8 +1702,8 @@ int FroggerMenuUI_UpdateCustomizer(int is_pause) {
         case CUST_ROW_PRESET:
             if (delta || trig[NAV_CONFIRM]) {
                 s_cust_preset = (s_cust_preset + (delta ? delta : +1) + FROG_CUSTOM_NUM_PRESETS) % FROG_CUSTOM_NUM_PRESETS;
-                FrogCustom_GetPresetRGB(s_cust_preset, &fc->r, &fc->g, &fc->b);
-                fc->rgb_enabled = 1;
+                FrogCustom_GetPresetRGB(s_cust_preset, active_r, active_g, active_b);
+                fc->rgb_enabled |= active_flag;
                 customizer_commit_change();
                 FroggerWin32_PlayMenuHopSfx();
             }
@@ -1645,12 +1711,12 @@ int FroggerMenuUI_UpdateCustomizer(int is_pause) {
 
         case CUST_ROW_R:
             if (delta) {
-                int v = (int)fc->r + delta * 8;
+                int v = (int)(*active_r) + delta * 8;
                 if (v < 0) v = 0;
                 if (v > 255) v = 255;
-                if ((uint8_t)v != fc->r || !fc->rgb_enabled) {
-                    fc->r = (uint8_t)v;
-                    fc->rgb_enabled = 1;
+                if ((uint8_t)v != *active_r || !(fc->rgb_enabled & active_flag)) {
+                    *active_r = (uint8_t)v;
+                    fc->rgb_enabled |= active_flag;
                     customizer_sync_preset_for_player();
                     customizer_commit_change();
                     FroggerWin32_PlayMenuHopSfx();
@@ -1660,12 +1726,12 @@ int FroggerMenuUI_UpdateCustomizer(int is_pause) {
 
         case CUST_ROW_G:
             if (delta) {
-                int v = (int)fc->g + delta * 8;
+                int v = (int)(*active_g) + delta * 8;
                 if (v < 0) v = 0;
                 if (v > 255) v = 255;
-                if ((uint8_t)v != fc->g || !fc->rgb_enabled) {
-                    fc->g = (uint8_t)v;
-                    fc->rgb_enabled = 1;
+                if ((uint8_t)v != *active_g || !(fc->rgb_enabled & active_flag)) {
+                    *active_g = (uint8_t)v;
+                    fc->rgb_enabled |= active_flag;
                     customizer_sync_preset_for_player();
                     customizer_commit_change();
                     FroggerWin32_PlayMenuHopSfx();
@@ -1675,12 +1741,12 @@ int FroggerMenuUI_UpdateCustomizer(int is_pause) {
 
         case CUST_ROW_B:
             if (delta) {
-                int v = (int)fc->b + delta * 8;
+                int v = (int)(*active_b) + delta * 8;
                 if (v < 0) v = 0;
                 if (v > 255) v = 255;
-                if ((uint8_t)v != fc->b || !fc->rgb_enabled) {
-                    fc->b = (uint8_t)v;
-                    fc->rgb_enabled = 1;
+                if ((uint8_t)v != *active_b || !(fc->rgb_enabled & active_flag)) {
+                    *active_b = (uint8_t)v;
+                    fc->rgb_enabled |= active_flag;
                     customizer_sync_preset_for_player();
                     customizer_commit_change();
                     FroggerWin32_PlayMenuHopSfx();
@@ -1695,10 +1761,10 @@ int FroggerMenuUI_UpdateCustomizer(int is_pause) {
             } else if (trig[NAV_CONFIRM]) {
                 const FrogSavedColorSlot* sc = &g_frogger_cfg.frog_saved_colors[s_cust_saved_slot];
                 if (sc->used) {
-                    fc->r = sc->r;
-                    fc->g = sc->g;
-                    fc->b = sc->b;
-                    fc->rgb_enabled = 1;
+                    *active_r = sc->r;
+                    *active_g = sc->g;
+                    *active_b = sc->b;
+                    fc->rgb_enabled |= active_flag;
                     customizer_sync_preset_for_player();
                     customizer_commit_change();
                     FroggerWin32_PlayMenuConfirmSfx();
@@ -1716,21 +1782,42 @@ int FroggerMenuUI_UpdateCustomizer(int is_pause) {
             if (trig[NAV_CONFIRM]) {
                 FrogSavedColorSlot* sc = &g_frogger_cfg.frog_saved_colors[s_cust_saved_slot];
                 sc->used = 1;
-                sc->r    = fc->r;
-                sc->g    = fc->g;
-                sc->b    = fc->b;
+                sc->r    = *active_r;
+                sc->g    = *active_g;
+                sc->b    = *active_b;
                 FroggerWin32_CommitSavedColors();
                 FroggerWin32_PlayMenuConfirmSfx();
                 char msg[64];
                 snprintf(msg, sizeof(msg), "SAVED #%02X%02X%02X TO SLOT %d",
-                         (unsigned)fc->r, (unsigned)fc->g, (unsigned)fc->b, s_cust_saved_slot + 1);
+                         (unsigned)(*active_r), (unsigned)(*active_g), (unsigned)(*active_b), s_cust_saved_slot + 1);
                 UI_ShowToast(msg, 2.0);
+            }
+            break;
+
+        case CUST_ROW_EXPORT:
+            if (trig[NAV_CONFIRM]) {
+                if (fc->mod_name[0] != '\0') {
+                    FroggerWin32_PlayMenuHopSfx();
+                    UI_ShowToast("ALREADY A CUSTOM MOD IN mods/frogs/", 2.0);
+                } else {
+                    char out_dir[256];
+                    if (FrogCustom_ExportModelObj((int)fc->model_id, out_dir, sizeof(out_dir)) == 0) {
+                        FroggerWin32_PlayMenuConfirmSfx();
+                        char msg[300];
+                        snprintf(msg, sizeof(msg), "EXPORTED TO %s/", out_dir);
+                        UI_ShowToast(msg, 2.6);
+                    } else {
+                        FroggerWin32_PlayMenuHopSfx();
+                        UI_ShowToast("EXPORT UNAVAILABLE MID-LEVEL - USE MAIN MENU", 2.2);
+                    }
+                }
             }
             break;
 
         case CUST_ROW_RESET:
             if (trig[NAV_CONFIRM]) {
                 FrogCustom_SetDefaultCfg(fc);
+                s_cust_target = 0;
                 s_cust_preset = 0;
                 customizer_commit_change();
                 FroggerWin32_PlayMenuConfirmSfx();
@@ -2472,11 +2559,18 @@ void FroggerMenuUI_DrawCustomizer(void) {
     UI_DrawTextCentered(UI_VIRT_W * 0.5f, py + 12.0f, 2.0f, UI_RGBA(255, 228, 72, 255), "FROG CUSTOMIZER");
     UI_DrawRect(px + 20.0f, py + 42.0f, pw - 40.0f, 2.0f, UI_RGBA(66, 134, 118, 215));
 
-    const FroggerFrogCustomCfg* fc = &g_frogger_cfg.frog_custom[s_cust_player];
+    FroggerFrogCustomCfg* fc = &g_frogger_cfg.frog_custom[s_cust_player];
+    int mode = customizer_target_mode(fc);
+    uint8_t active_flag = customizer_target_flag(mode);
+    uint8_t active_on   = (fc->rgb_enabled & active_flag) ? 1 : 0;
+    uint8_t *ar_p = NULL, *ag_p = NULL, *ab_p = NULL;
+    customizer_target_ptrs(fc, mode, &ar_p, &ag_p, &ab_p);
+    uint8_t active_r = *ar_p, active_g = *ag_p, active_b = *ab_p;
+
     float lx = px + 18.0f;
     float lw = 516.0f;
-    float ry = py + 50.0f;
-    float rh = 34.0f;
+    float ry = CUST_ROW_Y0;
+    float rh = CUST_ROW_H;
 
     for (int i = 0; i < CUST_ROW_COUNT; i++) {
         int locked = (s_cust_net_lock && i == CUST_ROW_PLAYER);
@@ -2489,67 +2583,83 @@ void FroggerMenuUI_DrawCustomizer(void) {
         char val[64];
 
         if (i == CUST_ROW_PLAYER) {
-            UI_DrawText(lx + 14.0f, ry + 7.0f, 1.24f, lcol, "PLAYER PROFILE");
+            UI_DrawText(lx + 14.0f, ry + 5.0f, 1.20f, lcol, "PLAYER PROFILE");
             if (s_cust_net_lock) {
                 snprintf(val, sizeof(val), "LOCAL PLAYER (P%d)", s_cust_player + 1);
             } else {
                 snprintf(val, sizeof(val), "< PLAYER %d >", s_cust_player + 1);
             }
-            UI_DrawTextRight(lx + lw - 14.0f, ry + 7.0f, 1.22f, vcol, val);
+            UI_DrawTextRight(lx + lw - 14.0f, ry + 5.0f, 1.18f, vcol, val);
         } else if (i == CUST_ROW_MODEL) {
-            UI_DrawText(lx + 14.0f, ry + 7.0f, 1.24f, lcol, "MODEL / MOD");
+            UI_DrawText(lx + 14.0f, ry + 5.0f, 1.20f, lcol, "MODEL / MOD");
             if (fc->mod_name[0] != '\0') {
                 snprintf(val, sizeof(val), "< MOD: %s >", fc->mod_name);
                 vcol = sel ? UI_RGBA(255, 236, 96, 255) : UI_RGBA(140, 230, 255, 240);
             } else {
                 snprintf(val, sizeof(val), "< %s >", FrogCustom_GetBuiltInName((int)fc->model_id));
             }
-            UI_DrawTextRight(lx + lw - 14.0f, ry + 7.0f, 1.18f, vcol, val);
-        } else if (i == CUST_ROW_RGB_EN) {
-            UI_DrawText(lx + 14.0f, ry + 7.0f, 1.24f, lcol, "CUSTOM RGB TINT");
-            if (fc->rgb_enabled) {
-                UI_DrawRect(lx + lw - 118.0f, ry + 6.0f, 22.0f, 16.0f, UI_RGBA(fc->r, fc->g, fc->b, 255));
-                UI_DrawRectOutline(lx + lw - 118.0f, ry + 6.0f, 22.0f, 16.0f, 1.5f, UI_RGBA(255, 255, 255, 230));
+            UI_DrawTextRight(lx + lw - 14.0f, ry + 5.0f, 1.14f, vcol, val);
+        } else if (i == CUST_ROW_TARGET) {
+            int can_stripe = (fc->mod_name[0] == '\0' && FrogCustom_SupportsStripeColor((int)fc->model_id));
+            UI_DrawText(lx + 14.0f, ry + 5.0f, 1.20f, lcol, "COLOR TARGET");
+            if (!can_stripe) {
+                snprintf(val, sizeof(val), "PRIMARY ONLY");
+                vcol = UI_RGBA(136, 170, 176, 210);
+            } else {
+                const char* tname = (mode == 1) ? "BACK STRIPE" : (mode == 2) ? "FEET SOLES" : "PRIMARY SKIN";
+                snprintf(val, sizeof(val), "< %s >", tname);
             }
-            snprintf(val, sizeof(val), "< %s >", fc->rgb_enabled ? "ON" : "OFF");
-            UI_DrawTextRight(lx + lw - 14.0f, ry + 7.0f, 1.22f, vcol, val);
+            UI_DrawTextRight(lx + lw - 14.0f, ry + 5.0f, 1.16f, vcol, val);
+        } else if (i == CUST_ROW_RGB_EN) {
+            const char* rname = (mode == 1) ? "STRIPE RGB TINT" : (mode == 2) ? "FEET RGB TINT" : "CUSTOM RGB TINT";
+            UI_DrawText(lx + 14.0f, ry + 5.0f, 1.20f, lcol, rname);
+            if (active_on) {
+                UI_DrawRect(lx + lw - 118.0f, ry + 4.0f, 22.0f, 15.0f, UI_RGBA(active_r, active_g, active_b, 255));
+                UI_DrawRectOutline(lx + lw - 118.0f, ry + 4.0f, 22.0f, 15.0f, 1.5f, UI_RGBA(255, 255, 255, 230));
+            }
+            snprintf(val, sizeof(val), "< %s >", active_on ? "ON" : "OFF");
+            UI_DrawTextRight(lx + lw - 14.0f, ry + 5.0f, 1.18f, vcol, val);
         } else if (i == CUST_ROW_PRESET) {
-            UI_DrawText(lx + 14.0f, ry + 7.0f, 1.24f, lcol, "COLOR PRESET");
+            UI_DrawText(lx + 14.0f, ry + 5.0f, 1.20f, lcol, "COLOR PRESET");
             snprintf(val, sizeof(val), "< %s >", FrogCustom_GetPresetName(s_cust_preset));
-            UI_DrawTextRight(lx + lw - 14.0f, ry + 7.0f, 1.18f, vcol, val);
+            UI_DrawTextRight(lx + lw - 14.0f, ry + 5.0f, 1.14f, vcol, val);
         } else if (i == CUST_ROW_R || i == CUST_ROW_G || i == CUST_ROW_B) {
-            uint8_t ch = (i == CUST_ROW_R) ? fc->r : (i == CUST_ROW_G) ? fc->g : fc->b;
+            uint8_t ch = (i == CUST_ROW_R) ? active_r : (i == CUST_ROW_G) ? active_g : active_b;
             const char* cname = (i == CUST_ROW_R) ? "RED (R)" : (i == CUST_ROW_G) ? "GREEN (G)" : "BLUE (B)";
             uint32_t scol = (i == CUST_ROW_R) ? UI_RGBA(238, 72, 72, 255) :
                             (i == CUST_ROW_G) ? UI_RGBA(74, 220, 112, 255) :
                                                 UI_RGBA(78, 162, 255, 255);
-            UI_DrawText(lx + 14.0f, ry + 7.0f, 1.24f, lcol, cname);
-            UI_DrawSlider(lx + 178.0f, ry + 8.0f, 248.0f, 13.0f, (float)ch / 255.0f, scol, sel);
+            UI_DrawText(lx + 14.0f, ry + 5.0f, 1.20f, lcol, cname);
+            UI_DrawSlider(lx + 178.0f, ry + 6.0f, 248.0f, 12.0f, (float)ch / 255.0f, scol, sel);
             snprintf(val, sizeof(val), "%3u", (unsigned)ch);
-            UI_DrawTextRight(lx + lw - 14.0f, ry + 7.0f, 1.22f, vcol, val);
+            UI_DrawTextRight(lx + lw - 14.0f, ry + 5.0f, 1.18f, vcol, val);
         } else if (i == CUST_ROW_SAVED_SLOT) {
             const FrogSavedColorSlot* sc = &g_frogger_cfg.frog_saved_colors[s_cust_saved_slot];
-            UI_DrawText(lx + 14.0f, ry + 7.0f, 1.24f, lcol, "SAVED COLOR (LOAD)");
+            UI_DrawText(lx + 14.0f, ry + 5.0f, 1.20f, lcol, "SAVED COLOR (LOAD)");
             if (sc->used) {
-                UI_DrawRect(lx + lw - 222.0f, ry + 6.0f, 20.0f, 16.0f, UI_RGBA(sc->r, sc->g, sc->b, 255));
-                UI_DrawRectOutline(lx + lw - 222.0f, ry + 6.0f, 20.0f, 16.0f, 1.5f, UI_RGBA(255, 255, 255, 230));
+                UI_DrawRect(lx + lw - 222.0f, ry + 4.0f, 20.0f, 15.0f, UI_RGBA(sc->r, sc->g, sc->b, 255));
+                UI_DrawRectOutline(lx + lw - 222.0f, ry + 4.0f, 20.0f, 15.0f, 1.5f, UI_RGBA(255, 255, 255, 230));
                 snprintf(val, sizeof(val), "< SLOT %d #%02X%02X%02X >",
                          s_cust_saved_slot + 1, (unsigned)sc->r, (unsigned)sc->g, (unsigned)sc->b);
             } else {
                 snprintf(val, sizeof(val), "< SLOT %d (EMPTY) >", s_cust_saved_slot + 1);
             }
-            UI_DrawTextRight(lx + lw - 14.0f, ry + 7.0f, 1.15f, vcol, val);
+            UI_DrawTextRight(lx + lw - 14.0f, ry + 5.0f, 1.12f, vcol, val);
         } else if (i == CUST_ROW_SAVE_COLOR) {
             snprintf(val, sizeof(val), "[ SAVE COLOR TO SLOT %d ]", s_cust_saved_slot + 1);
-            UI_DrawTextCentered(lx + lw * 0.5f, ry + 7.0f, 1.22f,
+            UI_DrawTextCentered(lx + lw * 0.5f, ry + 5.0f, 1.18f,
                                 sel ? UI_RGBA(140, 255, 178, 255) : UI_RGBA(164, 224, 206, 235),
                                 val);
+        } else if (i == CUST_ROW_EXPORT) {
+            UI_DrawTextCentered(lx + lw * 0.5f, ry + 5.0f, 1.18f,
+                                sel ? UI_RGBA(140, 230, 255, 255) : UI_RGBA(154, 206, 228, 235),
+                                "[ EXPORT MODEL (.OBJ) ]");
         } else if (i == CUST_ROW_RESET) {
-            UI_DrawTextCentered(lx + lw * 0.5f, ry + 7.0f, 1.24f,
+            UI_DrawTextCentered(lx + lw * 0.5f, ry + 5.0f, 1.18f,
                                 sel ? UI_RGBA(255, 232, 96, 255) : UI_RGBA(224, 200, 154, 235),
                                 "[ RESET TO CLASSIC FROGGER ]");
         } else {
-            UI_DrawTextCentered(lx + lw * 0.5f, ry + 7.0f, 1.28f, lcol, "< BACK >");
+            UI_DrawTextCentered(lx + lw * 0.5f, ry + 5.0f, 1.22f, lcol, "< BACK >");
         }
         ry += rh;
     }
@@ -2577,15 +2687,29 @@ void FroggerMenuUI_DrawCustomizer(void) {
     UI_DrawPanel(vx, vy, vw, vh, UI_RGBA(10, 28, 46, 248), UI_RGBA(78, 194, 152, 235));
     UI_DrawTextCentered(vx + vw * 0.5f, vy + 10.0f, 1.38f, UI_RGBA(255, 232, 96, 255), "LIVE 3D PREVIEW");
     {
-        char sub[48];
-        if (fc->rgb_enabled) {
-            snprintf(sub, sizeof(sub), "RGB #%02X%02X%02X", (unsigned)fc->r, (unsigned)fc->g, (unsigned)fc->b);
+        char sub[64];
+        uint32_t sub_col = UI_RGBA(164, 224, 206, 225);
+        if (active_on) {
+            const char* pfx = (mode == 1) ? "STRIPE" : (mode == 2) ? "FEET" : "RGB";
+            snprintf(sub, sizeof(sub), "%s #%02X%02X%02X", pfx,
+                     (unsigned)active_r, (unsigned)active_g, (unsigned)active_b);
+            sub_col = UI_RGBA(active_r, active_g, active_b, 255);
+        } else if (fc->rgb_enabled & FROG_CUSTOM_FLAG_STRIPE_RGB) {
+            snprintf(sub, sizeof(sub), "STRIPE #%02X%02X%02X",
+                     (unsigned)fc->stripe_r, (unsigned)fc->stripe_g, (unsigned)fc->stripe_b);
+            sub_col = UI_RGBA(fc->stripe_r, fc->stripe_g, fc->stripe_b, 255);
+        } else if (fc->rgb_enabled & FROG_CUSTOM_FLAG_FEET_RGB) {
+            snprintf(sub, sizeof(sub), "FEET #%02X%02X%02X",
+                     (unsigned)fc->feet_r, (unsigned)fc->feet_g, (unsigned)fc->feet_b);
+            sub_col = UI_RGBA(fc->feet_r, fc->feet_g, fc->feet_b, 255);
+        } else if (fc->rgb_enabled & FROG_CUSTOM_FLAG_PRIMARY_RGB) {
+            snprintf(sub, sizeof(sub), "RGB #%02X%02X%02X",
+                     (unsigned)fc->r, (unsigned)fc->g, (unsigned)fc->b);
+            sub_col = UI_RGBA(fc->r, fc->g, fc->b, 255);
         } else {
             snprintf(sub, sizeof(sub), "DEFAULT COLORS");
         }
-        UI_DrawTextCentered(vx + vw * 0.5f, vy + 31.0f, 1.05f,
-                            fc->rgb_enabled ? UI_RGBA(fc->r, fc->g, fc->b, 255) : UI_RGBA(164, 224, 206, 225),
-                            sub);
+        UI_DrawTextCentered(vx + vw * 0.5f, vy + 31.0f, 1.05f, sub_col, sub);
     }
 
     /* Flush all 2D panel quads BEFORE drawing the live OpenGL 3.3 spinning 3D model on top! */

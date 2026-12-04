@@ -125,6 +125,11 @@ static int      s_cli_boot_players     = 0;
 int FroggerWin32_GetCliBootPlayers(void) { return s_cli_boot_players; }
 static int      s_cli_pc_disc_override = 0;
 static int      s_cli_frog_slot        = 0;
+static int      s_export_models        = 0;
+
+int FroggerWin32_HasExportModelsFlag(void) {
+    return s_export_models;
+}
 static int      s_net_auto_tiled       = 0;
 static FroggerConfig s_persisted_cfg;
 
@@ -1669,15 +1674,46 @@ int main(int argc, char** argv) {
                 if (bb < 0) bb = 0;
                 if (bb > 255) bb = 255;
                 FroggerFrogCustomCfg* fc = &g_frogger_cfg.frog_custom[s_cli_frog_slot];
-                fc->rgb_enabled = 1;
+                fc->rgb_enabled |= FROG_CUSTOM_FLAG_PRIMARY_RGB;
                 fc->r = (uint8_t)rr;
                 fc->g = (uint8_t)gg;
                 fc->b = (uint8_t)bb;
             }
+        } else if (strcmp(argv[i], "--frog-stripe") == 0 && i + 1 < argc) {
+            int rr = 255, gg = 96, bb = 0;
+            if (sscanf(argv[++i], "%d,%d,%d", &rr, &gg, &bb) == 3) {
+                if (rr < 0) rr = 0;
+                if (rr > 255) rr = 255;
+                if (gg < 0) gg = 0;
+                if (gg > 255) gg = 255;
+                if (bb < 0) bb = 0;
+                if (bb > 255) bb = 255;
+                FroggerFrogCustomCfg* fc = &g_frogger_cfg.frog_custom[s_cli_frog_slot];
+                fc->rgb_enabled |= FROG_CUSTOM_FLAG_STRIPE_RGB;
+                fc->stripe_r = (uint8_t)rr;
+                fc->stripe_g = (uint8_t)gg;
+                fc->stripe_b = (uint8_t)bb;
+            }
+        } else if (strcmp(argv[i], "--frog-feet") == 0 && i + 1 < argc) {
+            int rr = 200, gg = 164, bb = 94;
+            if (sscanf(argv[++i], "%d,%d,%d", &rr, &gg, &bb) == 3) {
+                if (rr < 0) rr = 0;
+                if (rr > 255) rr = 255;
+                if (gg < 0) gg = 0;
+                if (gg > 255) gg = 255;
+                if (bb < 0) bb = 0;
+                if (bb > 255) bb = 255;
+                FroggerFrogCustomCfg* fc = &g_frogger_cfg.frog_custom[s_cli_frog_slot];
+                fc->rgb_enabled |= FROG_CUSTOM_FLAG_FEET_RGB;
+                fc->feet_r = (uint8_t)rr;
+                fc->feet_g = (uint8_t)gg;
+                fc->feet_b = (uint8_t)bb;
+            }
+        } else if (strcmp(argv[i], "--export-models") == 0) {
+            s_export_models = 1;
         } else if (strcmp(argv[i], "--frog-model") == 0 && i + 1 < argc) {
             int m = atoi(argv[++i]);
-            if (m < 0) m = 0;
-            if (m >= FROG_CUSTOM_NUM_BUILTINS) m = 0;
+            if (m < 0 || m >= FROG_CUSTOM_NUM_BUILTINS || FrogCustom_IsBuiltInHidden(m)) m = 0;
             FroggerFrogCustomCfg* fc = &g_frogger_cfg.frog_custom[s_cli_frog_slot];
             fc->model_id    = (uint8_t)m;
             fc->mod_name[0] = '\0';

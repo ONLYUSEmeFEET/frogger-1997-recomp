@@ -715,22 +715,31 @@ static void draw_roster_cards(float x, float y, float w) {
             int sk = slot.frog_skin & 3;
             const FroggerFrogCustomCfg* app = &slot.appearance;
             char tag[36];
-            uint32_t tcol = app->rgb_enabled ? UI_RGBA(app->r, app->g, app->b, 255) : s_skin_colors[sk];
+            int has_prim   = (app->rgb_enabled & FROG_CUSTOM_FLAG_PRIMARY_RGB) ? 1 : 0;
+            int has_stripe = (app->rgb_enabled & FROG_CUSTOM_FLAG_STRIPE_RGB) ? 1 : 0;
+            uint32_t tcol  = has_prim ? UI_RGBA(app->r, app->g, app->b, 255)
+                                      : (has_stripe ? UI_RGBA(app->stripe_r, app->stripe_g, app->stripe_b, 255) : s_skin_colors[sk]);
             if (app->mod_name[0] != '\0') {
                 snprintf(tag, sizeof(tag), "MOD:%.12s", app->mod_name);
             } else if (app->model_id > 0 && app->model_id < FROG_CUSTOM_NUM_BUILTINS) {
                 snprintf(tag, sizeof(tag), "%.15s", FrogCustom_GetBuiltInName((int)app->model_id));
-            } else if (app->rgb_enabled) {
+            } else if (has_prim) {
                 snprintf(tag, sizeof(tag), "RGB #%02X%02X%02X", (unsigned)app->r, (unsigned)app->g, (unsigned)app->b);
+            } else if (has_stripe) {
+                snprintf(tag, sizeof(tag), "STRIPE #%02X%02X%02X",
+                         (unsigned)app->stripe_r, (unsigned)app->stripe_g, (unsigned)app->stripe_b);
             } else {
                 snprintf(tag, sizeof(tag), "%s",
                          sk == 0 ? "GREEN FROG" : sk == 1 ? "PINK FROG" : sk == 2 ? "YELLOW FROG" : "CYAN FROG");
             }
-            if (app->rgb_enabled) {
-                UI_DrawRect(cx + 10.0f, y + 63.0f, 12.0f, 12.0f, UI_RGBA(app->r, app->g, app->b, 255));
+            if (has_prim || has_stripe) {
+                uint8_t sw_r = has_prim ? app->r : app->stripe_r;
+                uint8_t sw_g = has_prim ? app->g : app->stripe_g;
+                uint8_t sw_b = has_prim ? app->b : app->stripe_b;
+                UI_DrawRect(cx + 10.0f, y + 63.0f, 12.0f, 12.0f, UI_RGBA(sw_r, sw_g, sw_b, 255));
                 UI_DrawRectOutline(cx + 10.0f, y + 63.0f, 12.0f, 12.0f, 1.0f, UI_RGBA(255, 255, 255, 220));
             }
-            UI_DrawTextCentered(cx + card_w * 0.5f + (app->rgb_enabled ? 6.0f : 0.0f), y + 64.0f, 1.02f, tcol, tag);
+            UI_DrawTextCentered(cx + card_w * 0.5f + ((has_prim || has_stripe) ? 6.0f : 0.0f), y + 64.0f, 1.02f, tcol, tag);
             char st[32];
             if (s == 0) {
                 snprintf(st, sizeof(st), "HOST");
