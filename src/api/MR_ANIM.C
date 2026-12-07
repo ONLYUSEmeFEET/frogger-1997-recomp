@@ -3239,6 +3239,9 @@ MR_VOID	MRAnimEnvSingleSetAction(	MR_ANIM_ENV*	env,
 
 	
 	MR_ASSERT(env);
+#ifdef FROGGER_WIN32_PORT
+	if (!env) return;
+#endif
 
 	env_sing = env->ae_extra.ae_extra_env_single;
 	

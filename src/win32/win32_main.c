@@ -291,7 +291,13 @@ void FroggerWin32_CommitVideoField(VideoCommitField field) {
     switch (field) {
         case VID_FIELD_WIDESCREEN:   s_persisted_cfg.widescreen = g_frogger_cfg.widescreen; break;
         case VID_FIELD_VSYNC:        s_persisted_cfg.vsync = g_frogger_cfg.vsync; break;
-        case VID_FIELD_BILINEAR:     s_persisted_cfg.bilinear_filter = g_frogger_cfg.bilinear_filter; break;
+        case VID_FIELD_BILINEAR:
+            s_persisted_cfg.bilinear_filter = g_frogger_cfg.bilinear_filter;
+            {
+                extern void GfxFX_UpdatePcTrueColorFilter(int bilinear);
+                GfxFX_UpdatePcTrueColorFilter(g_frogger_cfg.bilinear_filter);
+            }
+            break;
         case VID_FIELD_PGXP_TEXCORR: s_persisted_cfg.pgxp_texcorr = g_frogger_cfg.pgxp_texcorr; break;
         case VID_FIELD_PGXP_ZBUFFER: s_persisted_cfg.pgxp_zbuffer = g_frogger_cfg.pgxp_zbuffer; break;
         case VID_FIELD_CAMERA_SCALE: s_persisted_cfg.camera_distance_scale = g_frogger_cfg.camera_distance_scale; break;
@@ -325,6 +331,9 @@ void FroggerWin32_CommitVideoField(VideoCommitField field) {
             s_persisted_cfg.hd_textures = g_frogger_cfg.hd_textures;
             GfxFX_MarkHDTexturesDirty();
             break;
+        case VID_FIELD_PC_TRUE_COLOR:
+            s_persisted_cfg.pc_true_color = g_frogger_cfg.pc_true_color;
+            break;
         case VID_FIELD_GFX_PRESET:
             s_persisted_cfg.msaa_samples      = g_frogger_cfg.msaa_samples;
             s_persisted_cfg.water_reflections = g_frogger_cfg.water_reflections;
@@ -355,7 +364,58 @@ void FroggerWin32_CommitGameplayField(GameplayCommitField field) {
     save_persisted_config_if_allowed();
 }
 
-static int s_disc_region = FROGGER_DISC_REGION_USA;
+static int s_disc_region   = FROGGER_DISC_REGION_USA;
+static int s_is_pc_disc    = 0;
+static int s_disc_sec_sz   = 2352;
+static int s_disc_data_off = 24;
+static uint32_t s_pc_to_ps1_res_id[746];
+static int s_pc_mwi_ready  = 0;
+static int  s_has_both_discs = 0;
+static char s_active_disc_path[512] = "";
+
+int FroggerWin32_IsPcDisc(void) {
+    return s_is_pc_disc;
+}
+
+int FroggerWin32_HasBothDiscs(void) {
+    return s_has_both_discs;
+}
+
+const char* FroggerWin32_GetActiveDiscPath(void) {
+    return s_active_disc_path[0] ? s_active_disc_path : g_frogger_cfg.disc_image;
+}
+
+void FroggerWin32_RequestRelaunchWithStyle(int new_style) {
+    int style = new_style ? 1 : 0;
+    g_frogger_cfg.visual_style = style;
+    s_persisted_cfg.visual_style = style;
+    FroggerArcade_ShutdownSession();
+    save_persisted_config_if_allowed();
+    frogger_atexit_cleanup();
+#ifdef _WIN32
+    {
+        char exe_path[MAX_PATH];
+        DWORD len = GetModuleFileNameA(NULL, exe_path, MAX_PATH);
+        if (len > 0 && len < MAX_PATH) {
+            STARTUPINFOA si;
+            PROCESS_INFORMATION pi;
+            memset(&si, 0, sizeof(si));
+            memset(&pi, 0, sizeof(pi));
+            si.cb = sizeof(si);
+            if (CreateProcessA(exe_path, NULL, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
+            }
+        }
+    }
+#endif
+    exit(0);
+}
+
+void FroggerWin32_GetDiscSectorLayout(int* sec_sz, int* data_off) {
+    if (sec_sz)   *sec_sz   = s_disc_sec_sz;
+    if (data_off) *data_off = s_disc_data_off;
+}
 
 int FroggerWin32_GetDiscRegion(void) {
     return s_disc_region;
@@ -365,6 +425,7 @@ const char* FroggerWin32_GetDiscRegionName(void) {
     switch (s_disc_region) {
         case FROGGER_DISC_REGION_PAL: return "PAL";
         case FROGGER_DISC_REGION_JPN: return "JPN";
+        case FROGGER_DISC_REGION_PC:  return "PC";
         default:                      return "USA";
     }
 }
@@ -376,6 +437,10 @@ int FroggerWin32_GetConfiguredLanguage(void) {
 }
 
 unsigned long FroggerWin32_RemapDiscResourceId(unsigned long raw_id) {
+    if (s_is_pc_disc && s_pc_mwi_ready) {
+        if (raw_id < 746u) return s_pc_to_ps1_res_id[raw_id];
+        return 0xFFFFFFFFu;
+    }
     if (s_disc_region != FROGGER_DISC_REGION_JPN)
         return raw_id;
     /* Exact inverse of JPN MWI normalization (psx-retail-jpn.cfg -> frogpsx.h):
@@ -393,12 +458,304 @@ static uint32_t mwi_u32le(const uint8_t* p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
-static int mwi_read_mode2_sector(FILE* f, int64_t file_size, int64_t lba, uint8_t out2048[2048]) {
-    if (lba < 0) return 0;
-    int64_t off = lba * 2352LL + 24LL;
+static void mwi_wr_u32le(uint8_t* p, uint32_t v) {
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)((v >> 8) & 0xFFu);
+    p[2] = (uint8_t)((v >> 16) & 0xFFu);
+    p[3] = (uint8_t)((v >> 24) & 0xFFu);
+}
+
+static int mwi_read_sector_ex(FILE* f, int64_t file_size, int sec_sz, int data_off, int64_t lba, uint8_t out2048[2048]) {
+    if (lba < 0 || sec_sz < 2048 || data_off < 0 || data_off + 2048 > sec_sz) return 0;
+    int64_t off = lba * (int64_t)sec_sz + (int64_t)data_off;
     if (off < 0 || off + 2048LL > file_size) return 0;
     if (_fseeki64(f, off, SEEK_SET) != 0) return 0;
     return fread(out2048, 1, 2048, f) == 2048;
+}
+
+static int mwi_read_mode2_sector(FILE* f, int64_t file_size, int64_t lba, uint8_t out2048[2048]) {
+    return mwi_read_sector_ex(f, file_size, 2352, 24, lba, out2048);
+}
+
+static int iso_find_entry_ex(FILE* f, int64_t file_size, int sec_sz, int data_off,
+                             uint32_t dir_lba, uint32_t dir_size,
+                             const char* target, uint32_t* out_lba, uint32_t* out_size, int* out_is_dir) {
+    if (dir_size == 0 || dir_size > 1024u * 1024u) dir_size = 65536u;
+    uint32_t nsec = (dir_size + 2047u) / 2048u;
+    uint8_t sec[2048];
+    size_t tlen = strlen(target);
+    for (uint32_t s = 0; s < nsec; s++) {
+        if (!mwi_read_sector_ex(f, file_size, sec_sz, data_off, (int64_t)dir_lba + (int64_t)s, sec)) break;
+        uint32_t pos = 0;
+        while (pos + 33u <= 2048u) {
+            uint8_t rl = sec[pos];
+            if (rl == 0) break;
+            if (pos + rl > 2048u || rl < 34u) break;
+            uint8_t flags = sec[pos + 25];
+            uint8_t nlen  = sec[pos + 32];
+            if (pos + 33u + nlen <= 2048u) {
+                const char* nm = (const char*)(sec + pos + 33);
+                size_t cmp_len = nlen;
+                if (cmp_len >= 2 && nm[cmp_len - 2] == ';' && nm[cmp_len - 1] == '1') cmp_len -= 2;
+                if (cmp_len == tlen && _strnicmp(nm, target, tlen) == 0) {
+                    if (out_lba)    *out_lba    = mwi_u32le(sec + pos + 2);
+                    if (out_size)   *out_size   = mwi_u32le(sec + pos + 10);
+                    if (out_is_dir) *out_is_dir = (flags & 2) ? 1 : 0;
+                    return 1;
+                }
+            }
+            pos += rl;
+        }
+    }
+    return 0;
+}
+
+static void pc_normalize_basename(const char* raw_path, char* out_buf, size_t out_sz, int strip_win95) {
+    const char* base = raw_path;
+    for (const char* p = raw_path; *p; p++) {
+        if (*p == '\\' || *p == '/') base = p + 1;
+    }
+    size_t j = 0;
+    for (const char* p = base; *p && j + 1 < out_sz; p++) {
+        if (strip_win95 && _strnicmp(p, "_WIN95.", 7) == 0) {
+            out_buf[j++] = '.';
+            p += 6;
+            continue;
+        }
+        char c = *p;
+        if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+        out_buf[j++] = c;
+    }
+    out_buf[j] = '\0';
+}
+
+static const char* pc_alias_for_ps1_name(const char* ps1_name) {
+    static const struct { const char* ps1; const char* pc; } k_aliases[] = {
+        { "START_VRAM.VLO", "STARTNTSC.VLO" },
+        { "OPTIONS.WAD",    "OPTIONSL.WAD"  },
+        { "SELECT.VH",      "GENERIC.VH"    },
+        { "SELECT.VB",      "GENERIC.VB"    },
+        { "LS_CAV.VLO",     "LS_ALL.VLO"    },
+        { "LS_DES.VLO",     "LS_ALL.VLO"    },
+        { "LS_FOR.VLO",     "LS_ALL.VLO"    },
+        { "LS_JUN.VLO",     "LS_ALL.VLO"    },
+        { "LS_ORG.VLO",     "LS_ALL.VLO"    },
+        { "LS_ARN.VLO",     "LS_ALL.VLO"    },
+        { "LS_SWP.VLO",     "LS_ALL.VLO"    },
+        { "LS_SKY.VLO",     "LS_ALL.VLO"    },
+        { "LS_SUB.VLO",     "LS_ALL.VLO"    },
+        { "LS_VOL.VLO",     "LS_ALL.VLO"    },
+        { "THEME_CAV.WAD",  "THEME_CAV1.WAD"},
+        { "THEME_DES.WAD",  "THEME_DES1.WAD"},
+        { "THEME_FOR.WAD",  "THEME_FOR1.WAD"},
+        { "THEME_JUN.WAD",  "THEME_JUN1.WAD"},
+        { "THEME_ORG.WAD",  "THEME_ORG1.WAD"},
+        { "THEME_SWP.WAD",  "THEME_SWP1.WAD"},
+        { "THEME_SKY.WAD",  "THEME_SKY1.WAD"},
+        { "THEME_SUB.WAD",  "THEME_SUB1.WAD"},
+        { "THEME_VOL.WAD",  "THEME_VOL1.WAD"},
+        { "ISLAND.MAP",     "SUB1.MAP"      },
+        { "QB.MAP",         "ORG1.MAP"      },
+        { "ARN_VRAM.VLO",   "DES_VRAM.VLO"  },
+    };
+    for (size_t i = 0; i < sizeof(k_aliases) / sizeof(k_aliases[0]); i++) {
+        if (_stricmp(ps1_name, k_aliases[i].ps1) == 0) return k_aliases[i].pc;
+    }
+    return ps1_name;
+}
+
+static uint8_t*        s_pc_exe_txl_blob = NULL;
+static uint32_t        s_pc_exe_txl_blob_len = 0;
+static const uint16_t* s_pc_map_txl[64];
+static int             s_pc_map_txl_max[64];
+
+const uint16_t* FroggerWin32_GetPcMapTxl(int map_id, int* out_max_len) {
+    if (map_id < 0 || map_id >= 64 || !s_pc_map_txl[map_id]) {
+        if (out_max_len) *out_max_len = 0;
+        return NULL;
+    }
+    if (out_max_len) *out_max_len = s_pc_map_txl_max[map_id];
+    return s_pc_map_txl[map_id];
+}
+
+static int win32_load_pc_disc_mwi(FILE* f, int64_t file_size, uint32_t root_lba, uint32_t root_size) {
+    #include "ps1_res_names.h"
+    extern unsigned char frogpsx_mwi[18368];
+
+    uint32_t frog_lba = 0, frog_size = 0;
+    uint32_t exe_lba = 0, exe_size = 0;
+    int is_dir = 0;
+    if (!iso_find_entry_ex(f, file_size, s_disc_sec_sz, s_disc_data_off,
+                           root_lba, root_size, "FROGGER", &frog_lba, &frog_size, &is_dir) || !is_dir) {
+        return 0;
+    }
+    if (!iso_find_entry_ex(f, file_size, s_disc_sec_sz, s_disc_data_off,
+                           frog_lba, frog_size, "FROGGER.EXE", &exe_lba, &exe_size, &is_dir) || is_dir) {
+        return 0;
+    }
+    if (exe_size < 0x90B60u + 2048u || exe_size > 4u * 1024u * 1024u) {
+        return 0;
+    }
+
+    uint32_t mwi_off = 0x8AE20u;
+    uint32_t read_len = exe_size - mwi_off;
+    if (read_len > 128u * 1024u) read_len = 128u * 1024u;
+    uint8_t* exe_slice = (uint8_t*)malloc(read_len + 1u);
+    if (!exe_slice) return 0;
+    exe_slice[read_len] = '\0';
+
+    uint32_t copied = 0;
+    uint8_t sec[2048];
+    while (copied < read_len) {
+        uint32_t cur_off = mwi_off + copied;
+        int64_t  sec_idx = (int64_t)(cur_off / 2048u);
+        uint32_t in_sec  = cur_off % 2048u;
+        uint32_t chunk   = 2048u - in_sec;
+        if (chunk > read_len - copied) chunk = read_len - copied;
+        if (!mwi_read_sector_ex(f, file_size, s_disc_sec_sz, s_disc_data_off,
+                                (int64_t)exe_lba + sec_idx, sec)) {
+            free(exe_slice);
+            return 0;
+        }
+        memcpy(exe_slice + copied, sec + in_sec, chunk);
+        copied += chunk;
+    }
+
+    /* Validate PC MWI entry 0 filename offset -> "FIXE_VRAM.VLO" */
+    uint32_t fn0_off = mwi_u32le(exe_slice + 0);
+    if (fn0_off < 746u * 32u || fn0_off + 24u >= read_len ||
+        strstr((const char*)(exe_slice + fn0_off), "FIXE_VRAM.VLO") == NULL) {
+        free(exe_slice);
+        return 0;
+    }
+
+    /* Build reverse table: PC index (0..745) -> PS1 RES_* (0..573) */
+    for (int i = 0; i < 746; i++) s_pc_to_ps1_res_id[i] = 0xFFFFFFFFu;
+
+    char pc_base_exact[746][64];
+    char pc_base_norm[746][64];
+    for (int i = 0; i < 746; i++) {
+        uint32_t foff = mwi_u32le(exe_slice + (size_t)i * 32u);
+        if (foff >= 746u * 32u && foff < read_len) {
+            /* Safely bound NUL-terminated string inside exe_slice */
+            size_t max_len = read_len - foff;
+            char tmp[128];
+            size_t copy_n = (max_len < sizeof(tmp) - 1) ? max_len : sizeof(tmp) - 1;
+            memcpy(tmp, exe_slice + foff, copy_n);
+            tmp[copy_n] = '\0';
+            pc_normalize_basename(tmp, pc_base_exact[i], sizeof(pc_base_exact[i]), 0);
+            pc_normalize_basename(tmp, pc_base_norm[i],  sizeof(pc_base_norm[i]),  1);
+        } else {
+            pc_base_exact[i][0] = '\0';
+            pc_base_norm[i][0]  = '\0';
+        }
+        for (int p = 0; p < 574; p++) {
+            if (_stricmp(pc_base_norm[i], k_ps1_res_names[p]) == 0) {
+                s_pc_to_ps1_res_id[i] = (uint32_t)p;
+                break;
+            }
+        }
+    }
+
+    /* Map all 574 PS1 RES_* slots into frogpsx_mwi[] */
+    int mapped = 0;
+    for (int p = 0; p < 574; p++) {
+        const char* want = pc_alias_for_ps1_name(k_ps1_res_names[p]);
+        int found_pc = -1;
+        /* Pass 1: exact match (prefers non-_WIN95. assets when both exist) */
+        for (int i = 0; i < 746; i++) {
+            if (_stricmp(pc_base_exact[i], want) == 0) {
+                found_pc = i;
+                break;
+            }
+        }
+        /* Pass 2: normalized match (matches _WIN95. when only _WIN95. exists, e.g. OPTIONSL children) */
+        if (found_pc < 0) {
+            for (int i = 0; i < 746; i++) {
+                if (_stricmp(pc_base_norm[i], want) == 0) {
+                    found_pc = i;
+                    break;
+                }
+            }
+        }
+        if (found_pc >= 0) {
+            const uint8_t* src = exe_slice + (size_t)found_pc * 32u;
+            uint8_t* dst = frogpsx_mwi + (size_t)p * 32u;
+            memcpy(dst, src, 32);
+            mwi_wr_u32le(dst + 0,  0xFFFFFFFFu); /* no filename table */
+            mwi_wr_u32le(dst + 16, 0u);          /* ri_address = NULL */
+            mwi_wr_u32le(dst + 20, 0u);          /* ri_depacked_address = NULL */
+            mapped++;
+        } else {
+            uint8_t* dst = frogpsx_mwi + (size_t)p * 32u;
+            memset(dst, 0, 32);
+            mwi_wr_u32le(dst + 0, 0xFFFFFFFFu);
+        }
+    }
+
+    free(exe_slice);
+
+    /* Extract exact PC Map_library[0..59].mb_texture_remap (txl_*[]) tables from FROGGER.EXE .data
+     * (.data raw 0x06E000..0x089600, VA = raw + 0x401000; Map_library[0] at raw 0x700F0, stride 36, +24 = txl ptr). */
+    memset((void*)s_pc_map_txl, 0, sizeof(s_pc_map_txl));
+    memset(s_pc_map_txl_max, 0, sizeof(s_pc_map_txl_max));
+    if (s_pc_exe_txl_blob) { free(s_pc_exe_txl_blob); s_pc_exe_txl_blob = NULL; s_pc_exe_txl_blob_len = 0; }
+    {
+        const uint32_t blob_base = 0x70000u;
+        const uint32_t blob_len  = 0x0D000u; /* 0x70000..0x7D000 (52 KB) */
+        if (exe_size >= blob_base + blob_len) {
+            uint8_t* blob = (uint8_t*)malloc(blob_len);
+            if (blob) {
+                uint32_t got = 0;
+                int ok = 1;
+                while (got < blob_len) {
+                    uint32_t cur = blob_base + got;
+                    int64_t  si  = (int64_t)(cur / 2048u);
+                    uint32_t ins = cur % 2048u;
+                    uint32_t ch  = 2048u - ins;
+                    if (ch > blob_len - got) ch = blob_len - got;
+                    if (!mwi_read_sector_ex(f, file_size, s_disc_sec_sz, s_disc_data_off,
+                                            (int64_t)exe_lba + si, sec)) {
+                        ok = 0;
+                        break;
+                    }
+                    memcpy(blob + got, sec + ins, ch);
+                    got += ch;
+                }
+                if (ok) {
+                    int txl_loaded = 0;
+                    for (int m = 0; m < 60; m++) {
+                        uint32_t ent_off = (0x700F0u - blob_base) + (uint32_t)m * 36u;
+                        if (ent_off + 28u > blob_len) break;
+                        uint32_t va = mwi_u32le(blob + ent_off + 24u);
+                        if (va >= 0x471000u && va < 0x47E000u) {
+                            uint32_t raw = va - 0x401000u;
+                            if (raw >= blob_base && raw + 2u <= blob_base + blob_len) {
+                                uint32_t rel = raw - blob_base;
+                                s_pc_map_txl[m]     = (const uint16_t*)(blob + rel);
+                                s_pc_map_txl_max[m] = (int)((blob_len - rel) / 2u);
+                                txl_loaded++;
+                            }
+                        }
+                    }
+                    if (txl_loaded > 0) {
+                        s_pc_exe_txl_blob     = blob;
+                        s_pc_exe_txl_blob_len = blob_len;
+                    } else {
+                        free(blob);
+                    }
+                } else {
+                    free(blob);
+                }
+            }
+        }
+    }
+
+    s_disc_region  = FROGGER_DISC_REGION_PC;
+    s_pc_mwi_ready = 1;
+    printf("[FroggerWin32] Loaded PC retail MWI from FROGGER/FROGGER.EXE (%d/574 RES_* slots mapped).\n", mapped);
+    fflush(stdout);
+    return 1;
 }
 
 static void win32_load_disc_mwi(const char* bin_path) {
@@ -414,7 +771,8 @@ static void win32_load_disc_mwi(const char* bin_path) {
     if (file_size < 17LL * 2352LL) { fclose(f); return; }
 
     uint8_t pvd[2048];
-    if (!mwi_read_mode2_sector(f, file_size, 16, pvd) || memcmp(pvd + 1, "CD001", 5) != 0) {
+    if (!mwi_read_sector_ex(f, file_size, s_disc_sec_sz, s_disc_data_off, 16, pvd) ||
+        memcmp(pvd + 1, "CD001", 5) != 0) {
         fclose(f);
         return;
     }
@@ -422,6 +780,14 @@ static void win32_load_disc_mwi(const char* bin_path) {
     uint32_t root_lba  = mwi_u32le(pvd + 156 + 2);
     uint32_t root_size = mwi_u32le(pvd + 156 + 10);
     if (root_size == 0 || root_size > 65536u) root_size = 65536u;
+
+    if (s_is_pc_disc) {
+        if (!win32_load_pc_disc_mwi(f, file_size, root_lba, root_size)) {
+            fprintf(stderr, "[FroggerWin32] Warning: Failed to extract PC MWI from FROGGER/FROGGER.EXE.\n");
+        }
+        fclose(f);
+        return;
+    }
 
     static const struct {
         const char* exe_name;
@@ -1727,6 +2093,13 @@ int main(int argc, char** argv) {
             strncpy(g_frogger_cfg.pc_disc_image, argv[++i], sizeof(g_frogger_cfg.pc_disc_image) - 1);
             g_frogger_cfg.pc_disc_image[sizeof(g_frogger_cfg.pc_disc_image) - 1] = '\0';
             s_cli_pc_disc_override = 1;
+        } else if (strcmp(argv[i], "--visual-style") == 0 && i + 1 < argc) {
+            const char* vs = argv[++i];
+            if (_stricmp(vs, "pc") == 0 || strcmp(vs, "1") == 0) g_frogger_cfg.visual_style = 1;
+            else g_frogger_cfg.visual_style = 0;
+        } else if (strcmp(argv[i], "--pc-color") == 0 && i + 1 < argc) {
+            int bits = atoi(argv[++i]);
+            g_frogger_cfg.pc_true_color = (bits == 16) ? 0 : 1;
         } else if (strcmp(argv[i], "--save") == 0 && i + 1 < argc) {
             strncpy(g_frogger_cfg.save_file, argv[++i], sizeof(g_frogger_cfg.save_file) - 1);
             g_frogger_cfg.save_file[sizeof(g_frogger_cfg.save_file) - 1] = '\0';
@@ -1774,36 +2147,72 @@ int main(int argc, char** argv) {
             }
         }
 
-        /* Helper lambda-style validation: check Mode2/2352 ISO9660 PVD (CD001 + PLAYSTATION) + FROGPSX */
+        /* Validate either PS1 Mode2/2352 (CD001 + PLAYSTATION + FROGPSX)
+         * or PC retail disc (Mode2/2352, Mode1/2352, or ISO/2048 with FROGGER/FROGPSX.MWD + FROGGER/FROGGER.EXE). */
         int check_attempts = 0;
         while (check_attempts < 2) {
             check_attempts++;
             if (ftest) {
-                unsigned char pvd[64];
-                int has_pvd = 0, has_frog = 0;
-                if (fseek(ftest, 16L * 2352L + 24L, SEEK_SET) == 0 &&
-                    fread(pvd, 1, sizeof(pvd), ftest) == sizeof(pvd)) {
-                    if (memcmp(pvd, "\x01""CD001", 6) == 0 &&
+                int is_pc = 0, sec_sz = 2352, data_off = 24;
+                int valid = 0;
+                if (_fseeki64(ftest, 0, SEEK_END) == 0) {
+                    int64_t fsz = _ftelli64(ftest);
+                    uint8_t pvd[2048];
+                    /* 1. Check PS1 Mode2/2352 */
+                    if (mwi_read_sector_ex(ftest, fsz, 2352, 24, 16, pvd) &&
+                        memcmp(pvd, "\x01""CD001", 6) == 0 &&
                         memcmp(pvd + 8, "PLAYSTATION", 11) == 0) {
-                        has_pvd = 1;
-                    }
-                }
-                if (has_pvd && fseek(ftest, 0, SEEK_SET) == 0) {
-                    unsigned char* buf = (unsigned char*)malloc(131072);
-                    if (buf) {
-                        size_t n = fread(buf, 1, 131072, ftest);
-                        for (size_t k = 0; k + 7 <= n; k++) {
-                            if (memcmp(buf + k, "FROGPSX", 7) == 0) {
-                                has_frog = 1;
-                                break;
+                        if (_fseeki64(ftest, 0, SEEK_SET) == 0) {
+                            unsigned char* buf = (unsigned char*)malloc(131072);
+                            if (buf) {
+                                size_t n = fread(buf, 1, 131072, ftest);
+                                for (size_t k = 0; k + 7 <= n; k++) {
+                                    if (memcmp(buf + k, "FROGPSX", 7) == 0) {
+                                        valid = 1;
+                                        is_pc = 0;
+                                        sec_sz = 2352;
+                                        data_off = 24;
+                                        break;
+                                    }
+                                }
+                                free(buf);
                             }
                         }
-                        free(buf);
+                    }
+                    /* 2. Check PC retail disc (Mode2/2352, ISO/2048, or Mode1/2352) */
+                    if (!valid) {
+                        static const int k_layouts[3][2] = {
+                            { 2352, 24 },
+                            { 2048,  0 },
+                            { 2352, 16 }
+                        };
+                        for (int li = 0; li < 3 && !valid; li++) {
+                            int l_sz  = k_layouts[li][0];
+                            int l_off = k_layouts[li][1];
+                            if (mwi_read_sector_ex(ftest, fsz, l_sz, l_off, 16, pvd) &&
+                                memcmp(pvd, "\x01""CD001", 6) == 0) {
+                                uint32_t rlba = mwi_u32le(pvd + 156 + 2);
+                                uint32_t rsz  = mwi_u32le(pvd + 156 + 10);
+                                uint32_t flba = 0, fsz_dir = 0, dummy_lba = 0, dummy_sz = 0;
+                                int is_dir = 0;
+                                if (iso_find_entry_ex(ftest, fsz, l_sz, l_off, rlba, rsz, "FROGGER", &flba, &fsz_dir, &is_dir) && is_dir &&
+                                    iso_find_entry_ex(ftest, fsz, l_sz, l_off, flba, fsz_dir, "FROGPSX.MWD", &dummy_lba, &dummy_sz, &is_dir) && !is_dir &&
+                                    iso_find_entry_ex(ftest, fsz, l_sz, l_off, flba, fsz_dir, "FROGGER.EXE", &dummy_lba, &dummy_sz, &is_dir) && !is_dir) {
+                                    valid = 1;
+                                    is_pc = 1;
+                                    sec_sz = l_sz;
+                                    data_off = l_off;
+                                }
+                            }
+                        }
                     }
                 }
                 fclose(ftest);
                 ftest = NULL;
-                if (has_pvd && has_frog) {
+                if (valid) {
+                    s_is_pc_disc    = is_pc;
+                    s_disc_sec_sz   = sec_sz;
+                    s_disc_data_off = data_off;
                     disc_ok = 1;
                     break;
                 }
@@ -1817,11 +2226,11 @@ int main(int argc, char** argv) {
             {
                 int resp = MessageBoxA(
                     NULL,
-                    "Frogger (1997) Native Recomp requires your own legally owned PlayStation 1 disc image\n"
-                    "(Frogger (USA).bin / Mode2 2352-byte .bin) to launch.\n\n"
+                    "Frogger (1997) Native Recomp requires your own legally owned Frogger (1997) disc image\n"
+                    "(PlayStation 1 Mode2/2352 .bin OR Windows PC retail .bin/.iso) to launch.\n\n"
                     "No copyrighted game assets are included with this release.\n"
-                    "Click OK to browse for your Frogger PS1 .bin disc image.",
-                    "Frogger (1997) - Select PlayStation 1 Disc Image",
+                    "Click OK to browse for your Frogger (1997) disc image.",
+                    "Frogger (1997) - Select Disc Image (PS1 or PC)",
                     MB_OKCANCEL | MB_ICONINFORMATION
                 );
                 if (resp != IDOK) {
@@ -1831,10 +2240,10 @@ int main(int argc, char** argv) {
                 OPENFILENAMEA ofn;
                 memset(&ofn, 0, sizeof(ofn));
                 ofn.lStructSize = sizeof(ofn);
-                ofn.lpstrFilter = "PlayStation 1 Disc Image (*.bin)\0*.bin\0All Files (*.*)\0*.*\0";
+                ofn.lpstrFilter = "Frogger Disc Images (*.bin;*.iso)\0*.bin;*.iso\0All Files (*.*)\0*.*\0";
                 ofn.lpstrFile   = picked;
                 ofn.nMaxFile    = sizeof(picked);
-                ofn.lpstrTitle  = "Select Frogger (1997) PlayStation 1 Disc Image (.bin)";
+                ofn.lpstrTitle  = "Select Frogger (1997) Disc Image (PS1 .bin or PC .bin/.iso)";
                 ofn.Flags       = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
                 if (!GetOpenFileNameA(&ofn) || !picked[0]) {
                     break;
@@ -1854,16 +2263,16 @@ int main(int argc, char** argv) {
 
         if (!disc_ok) {
             fprintf(stderr,
-                    "[FroggerWin32] ERROR: Valid Frogger (1997) PS1 disc image not found at '%s'.\n"
-                    "  Provide your own Mode2/2352 Frogger PS1 .bin via frogger.ini or --disc <path>.\n",
+                    "[FroggerWin32] ERROR: Valid Frogger (1997) PS1 or PC disc image not found at '%s'.\n"
+                    "  Provide your own Frogger PS1 (.bin) or PC (.bin/.iso) disc via frogger.ini or --disc <path>.\n",
                     g_frogger_cfg.disc_image);
 #ifdef _WIN32
             if (!FroggerWin32_IsAutomatedTestMode() && check_attempts >= 2) {
                 MessageBoxA(
                     NULL,
-                    "The selected file is not a valid Frogger (1997) PlayStation 1 Mode2/2352 .bin disc image\n"
-                    "(missing ISO9660 PLAYSTATION header or FROGPSX.MWD).\n\n"
-                    "Please dump your own retail Frogger PS1 disc in .bin/.cue format and try again.",
+                    "The selected file is not a valid Frogger (1997) PS1 or PC disc image\n"
+                    "(missing ISO9660 PLAYSTATION + FROGPSX.MWD or PC FROGGER/FROGPSX.MWD + FROGGER.EXE).\n\n"
+                    "Please dump your own retail Frogger (1997) PS1 or PC disc and try again.",
                     "Frogger (1997) - Invalid Disc Image",
                     MB_OK | MB_ICONERROR
                 );
@@ -1880,6 +2289,53 @@ int main(int argc, char** argv) {
         }
     }
 
+    /* Dual-disc visual style detection: if the primary disc is PS1 and a valid PC disc is also
+     * configured (pc_disc_image != "none"), allow toggling between PS1 and PC visual styles. */
+    char active_disc_path[512];
+    strncpy(active_disc_path, g_frogger_cfg.disc_image, sizeof(active_disc_path) - 1);
+    active_disc_path[sizeof(active_disc_path) - 1] = '\0';
+    s_has_both_discs = 0;
+
+    if (!s_is_pc_disc && g_frogger_cfg.pc_disc_image[0] &&
+        _stricmp(g_frogger_cfg.pc_disc_image, "none") != 0) {
+        FILE* fpc = fopen(g_frogger_cfg.pc_disc_image, "rb");
+        if (fpc) {
+            if (_fseeki64(fpc, 0, SEEK_END) == 0) {
+                int64_t fsz = _ftelli64(fpc);
+                uint8_t pvd[2048];
+                static const int k_pc_layouts[3][2] = { { 2352, 24 }, { 2048, 0 }, { 2352, 16 } };
+                for (int li = 0; li < 3; li++) {
+                    int l_sz  = k_pc_layouts[li][0];
+                    int l_off = k_pc_layouts[li][1];
+                    if (mwi_read_sector_ex(fpc, fsz, l_sz, l_off, 16, pvd) &&
+                        memcmp(pvd, "\x01""CD001", 6) == 0) {
+                        uint32_t rlba = mwi_u32le(pvd + 156 + 2);
+                        uint32_t rsz  = mwi_u32le(pvd + 156 + 10);
+                        uint32_t flba = 0, fsz_dir = 0, dlba = 0, dsz = 0;
+                        int is_dir = 0;
+                        if (iso_find_entry_ex(fpc, fsz, l_sz, l_off, rlba, rsz, "FROGGER", &flba, &fsz_dir, &is_dir) && is_dir &&
+                            iso_find_entry_ex(fpc, fsz, l_sz, l_off, flba, fsz_dir, "FROGPSX.MWD", &dlba, &dsz, &is_dir) && !is_dir &&
+                            iso_find_entry_ex(fpc, fsz, l_sz, l_off, flba, fsz_dir, "FROGGER.EXE", &dlba, &dsz, &is_dir) && !is_dir) {
+                            s_has_both_discs = 1;
+                            if (!s_cli_disc_override && g_frogger_cfg.visual_style == 1) {
+                                strncpy(active_disc_path, g_frogger_cfg.pc_disc_image, sizeof(active_disc_path) - 1);
+                                active_disc_path[sizeof(active_disc_path) - 1] = '\0';
+                                s_is_pc_disc    = 1;
+                                s_disc_sec_sz   = l_sz;
+                                s_disc_data_off = l_off;
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            fclose(fpc);
+        }
+    }
+
+    strncpy(s_active_disc_path, active_disc_path, sizeof(s_active_disc_path) - 1);
+    s_active_disc_path[sizeof(s_active_disc_path) - 1] = '\0';
+
     FroggerConfig_ApplyRuntime();
     setup_default_controls();
 
@@ -1890,11 +2346,16 @@ int main(int argc, char** argv) {
            g_frogger_cfg.logic_hz,
            FroggerWin32_GetRenderFps(),
            g_frogger_cfg.content_mode ? "Restored" : "Vanilla");
-    printf("Disc: %s\n", g_frogger_cfg.disc_image);
+    printf("Disc: %s (%s%s)\n", active_disc_path, s_is_pc_disc ? "PC" : "PS1",
+           s_has_both_discs ? ", dual-disc toggle available" : "");
     fflush(stdout);
 
-    win32_load_disc_mwi(g_frogger_cfg.disc_image);
-    PsyX_CDFS_Init(g_frogger_cfg.disc_image, 1, 2352);
+    win32_load_disc_mwi(active_disc_path);
+    {
+        extern void PsyX_CDFS_SetSectorDataOffset(int dataOffset);
+        PsyX_CDFS_Init(active_disc_path, 1, s_disc_sec_sz);
+        PsyX_CDFS_SetSectorDataOffset(s_disc_data_off);
+    }
     PsyX_Initialise("Frogger (1997) - Windows 11 Native",
                     g_frogger_cfg.window_width,
                     g_frogger_cfg.window_height,
@@ -1919,7 +2380,7 @@ int main(int argc, char** argv) {
     setup_default_controls();
     FroggerInput_Init();
     FroggerNet_Init();
-    FroggerXA_SetDiscImage(g_frogger_cfg.disc_image);
+    FroggerXA_SetDiscImage(active_disc_path);
     FroggerXA_SetRootDir(g_frogger_cfg.ost_dir);
     if (s_cli_mute_bgm) {
         FroggerXA_SetMuteOverride(1);

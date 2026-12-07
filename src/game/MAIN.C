@@ -141,6 +141,14 @@ MR_VOID	main(MR_VOID)
 
 	// Load the fixed stuff
 	MRSetTextureList(bmp_pointers);
+#ifdef FROGGER_WIN32_PORT
+	{
+	extern int FroggerWin32_IsPcDisc(void);
+	extern void MRInitPcTextureList(MR_TEXTURE** ps1_bmp_ptrs);
+	if (FroggerWin32_IsPcDisc())
+		MRInitPcTextureList(bmp_pointers);
+	}
+#endif
 	MRSetDefaultFont(&std_font);
 
 #ifdef WIN95	//-windows specific code-------------------------------------------------------
@@ -464,7 +472,15 @@ MR_VOID	InitialisePSX(VOID)
 #endif
 
 #ifdef	PSX_CD_LOAD
+#ifdef FROGGER_WIN32_PORT
+	{
+	extern int FroggerWin32_IsPcDisc(void);
+	MRInitialiseResources(FroggerWin32_IsPcDisc() ? "FROGGER\\FROGPSX.MWD" : "FROGPSX.MWD",
+	                      frogpsx_mwi, RES_FROGPSX_DIRECTORY, RES_NUMBER_OF_RESOURCES);
+	}
+#else
 	MRInitialiseResources("FROGPSX.MWD", frogpsx_mwi, RES_FROGPSX_DIRECTORY, RES_NUMBER_OF_RESOURCES);
+#endif
 #else
 	MRInitialiseResources(NULL, frogpsx_mwi, RES_FROGPSX_DIRECTORY, RES_NUMBER_OF_RESOURCES);
 #endif

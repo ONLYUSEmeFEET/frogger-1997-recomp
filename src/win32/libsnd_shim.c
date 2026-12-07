@@ -28,6 +28,11 @@ typedef struct {
     uint32_t  vag_sizes[MAX_VAGS];
     ALuint    al_buffers[MAX_VAGS];
     int       vag_loops[MAX_VAGS];
+    int       is_pc_pcm;
+    uint32_t  pc_offsets[MAX_VAGS];
+    uint32_t  pc_rates[MAX_VAGS];
+    uint16_t  pc_channels[MAX_VAGS];
+    uint16_t  pc_bits[MAX_VAGS];
 } VabBank;
 
 typedef struct {
@@ -205,8 +210,66 @@ short SsVabOpenHead(u_char* addr, short vabid) {
     memset(vb, 0, sizeof(*vb));
     vb->in_use = 1;
 
-    /* VAB header is 32 bytes: magic "pBAV" (0x56414270 LE) */
+    /* Check for 1997 PC .VH (uint32 count == 174, 28-byte PCM descriptors) vs PS1 VAB ('pBAV') */
     const uint8_t* p = (const uint8_t*)addr;
+    if (memcmp(p, "pBAV", 4) != 0 && rd32(p) == 174u) {
+        extern long MRGetResourceIDFromAddress(unsigned long* addr);
+        extern unsigned long MRGetResourceSize(unsigned long res_id);
+        long res_id = MRGetResourceIDFromAddress((unsigned long*)addr);
+        uint32_t vh_size = (res_id >= 0) ? (uint32_t)MRGetResourceSize((unsigned long)res_id) : (4u + 174u * 28u);
+        uint32_t count = rd32(p);
+        if (count > 174u) count = 174u;
+        if (vh_size < 4u + count * 28u) {
+            count = (vh_size > 4u) ? ((vh_size - 4u) / 28u) : 0u;
+        }
+
+        vb->is_pc_pcm = 1;
+        int active = 0;
+        for (uint32_t i = 0; i < count && active < MAX_PROGS && (active + 1) < MAX_VAGS; i++) {
+            const uint8_t* e = p + 4u + i * 28u;
+            uint32_t flag = rd32(e + 0);
+            uint32_t off  = rd32(e + 4);
+            uint32_t sz   = rd32(e + 8);
+            uint32_t ch   = rd32(e + 16);
+            uint32_t rate = rd32(e + 20);
+            uint32_t bits = rd32(e + 24);
+            if (flag == 0 || sz == 0) continue;
+            if (rate == 0) rate = 11025u;
+            if (ch == 0 || ch > 2u) ch = 1u;
+            if (bits != 8u && bits != 16u) bits = 16u;
+
+            int vag_idx = active + 1;
+            vb->progs[active].tones = 1;
+            vb->progs[active].mvol  = 127;
+            vb->progs[active].mpan  = 64;
+
+            /* PS1 VAB pitch convention: 11025 Hz = center 60, 22050 Hz = center 72, 44100 Hz = center 84.
+             * OpenAL plays the buffer at its native rate, so matching center to rate keeps 22050 Hz
+             * jingles (MUSIC_TARGET_COMPLETE, LEVEL_COMPLETE, TIMEOUT, CLOCK_TICK/TOCK, EXTRA_LIFE) at 1:1 pitch. */
+            int pc_center = (rate >= 36000u) ? 84 : (rate >= 18000u) ? 72 : 60;
+            vb->tones[active][0].vol    = 127;
+            vb->tones[active][0].pan    = 64;
+            vb->tones[active][0].center = (uint8_t)pc_center;
+            vb->tones[active][0].shift  = 0;
+            vb->tones[active][0].min    = 0;
+            vb->tones[active][0].max    = 127;
+            vb->tones[active][0].vag    = (short)vag_idx;
+            vb->has_tone[active][0]     = 1;
+
+            vb->pc_offsets[vag_idx]  = off;
+            vb->vag_sizes[vag_idx]   = sz;
+            vb->pc_rates[vag_idx]    = rate;
+            vb->pc_channels[vag_idx] = (uint16_t)ch;
+            vb->pc_bits[vag_idx]     = (uint16_t)bits;
+            active++;
+        }
+        vb->num_progs = active;
+        vb->num_tones = active;
+        vb->num_vags  = active;
+        return (short)slot;
+    }
+
+    /* VAB header is 32 bytes: magic "pBAV" (0x56414270 LE) */
     uint16_t num_progs = rd16(p + 18);
     uint16_t num_tones = rd16(p + 20);
     uint16_t num_vags  = rd16(p + 22);
@@ -252,6 +315,34 @@ short SsVabTransBody(u_char* addr, short vabid) {
 
     VabBank* vb = &s_vabs[vabid];
     const uint8_t* cur = (const uint8_t*)addr;
+
+    if (vb->is_pc_pcm) {
+        extern long MRGetResourceIDFromAddress(unsigned long* addr);
+        extern unsigned long MRGetResourceSize(unsigned long res_id);
+        long res_id = MRGetResourceIDFromAddress((unsigned long*)addr);
+        uint32_t vb_size = (res_id >= 0) ? (uint32_t)MRGetResourceSize((unsigned long)res_id) : 0x7FFFFFFFu;
+        for (int v = 1; v <= vb->num_vags && v < MAX_VAGS; v++) {
+            uint32_t off = vb->pc_offsets[v];
+            uint32_t sz  = vb->vag_sizes[v];
+            if (sz == 0 || off >= vb_size) continue;
+            if (sz > vb_size - off) sz = vb_size - off;
+            uint32_t frame_bytes = (uint32_t)vb->pc_channels[v] * (uint32_t)(vb->pc_bits[v] / 8u);
+            if (frame_bytes > 0u) sz -= (sz % frame_bytes);
+            if (sz == 0u) continue;
+            ALenum fmt = AL_FORMAT_MONO16;
+            if (vb->pc_channels[v] == 2 && vb->pc_bits[v] == 16) fmt = AL_FORMAT_STEREO16;
+            else if (vb->pc_channels[v] == 1 && vb->pc_bits[v] == 8) fmt = AL_FORMAT_MONO8;
+            else if (vb->pc_channels[v] == 2 && vb->pc_bits[v] == 8) fmt = AL_FORMAT_STEREO8;
+            if (vb->al_buffers[v]) {
+                alDeleteBuffers(1, &vb->al_buffers[v]);
+                vb->al_buffers[v] = 0;
+            }
+            alGenBuffers(1, &vb->al_buffers[v]);
+            alBufferData(vb->al_buffers[v], fmt, cur + off, (ALsizei)sz, (ALsizei)vb->pc_rates[v]);
+            vb->vag_loops[v] = 0;
+        }
+        return vabid;
+    }
 
     /* VAG index 0 is unused padding in PS1 VAB format; samples are 1..num_vags */
     cur += vb->vag_sizes[0];

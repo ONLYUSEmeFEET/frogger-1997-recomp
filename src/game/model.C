@@ -502,6 +502,18 @@ MR_VOID	LoadGenericWad(MR_LONG	mode)
 			}
 		if (!(Game_flags & GAME_FLAG_GENM_WAD_LOADED))
 			{
+#ifdef FROGGER_WIN32_PORT
+			{
+			extern int FroggerWin32_IsPcDisc(void);
+			extern void MRFreePcVramForResource(MR_ULONG res_id);
+			if (FroggerWin32_IsPcDisc()) {
+				MRFreePcVramForResource(RES_GEN_VRAM_VLO);
+				MRLoadResource(RES_GENM_RAM_VLO);
+				MRProcessResource(RES_GENM_RAM_VLO);
+				MRUnloadResource(RES_GENM_RAM_VLO);
+			}
+			}
+#endif
 			MRLoadResource(Theme_library[THEME_GEN].tb_multi_model_wad_res_id);
 			MRProcessResource(Theme_library[THEME_GEN].tb_multi_model_wad_res_id);
 			InitialiseModels(1);
@@ -519,6 +531,18 @@ MR_VOID	LoadGenericWad(MR_LONG	mode)
 			}
 		if (!(Game_flags & GAME_FLAG_GEN_WAD_LOADED))
 			{
+#ifdef FROGGER_WIN32_PORT
+			{
+			extern int FroggerWin32_IsPcDisc(void);
+			extern void MRFreePcVramForResource(MR_ULONG res_id);
+			if (FroggerWin32_IsPcDisc()) {
+				MRFreePcVramForResource(RES_GENM_RAM_VLO);
+				MRLoadResource(RES_GEN_VRAM_VLO);
+				MRProcessResource(RES_GEN_VRAM_VLO);
+				MRUnloadResource(RES_GEN_VRAM_VLO);
+			}
+			}
+#endif
 			MRLoadResource(Theme_library[THEME_GEN].tb_full_model_wad_res_id);
 			MRProcessResource(Theme_library[THEME_GEN].tb_full_model_wad_res_id);	
 			}

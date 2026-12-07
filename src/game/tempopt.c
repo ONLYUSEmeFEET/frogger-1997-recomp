@@ -870,6 +870,14 @@ MR_VOID	AntiPiracyUpdate(MR_VOID)
 	if ( !Anti_piracy_count-- )
 		{
 #ifdef FROGGER_WIN32_PORT
+		{
+			extern int FroggerWin32_IsPcDisc(void);
+			extern void MRFreePcVramForResource(MR_ULONG res_id);
+			if (FroggerWin32_IsPcDisc()) {
+				MRFreePcVramForResource(RES_START_VRAM_VLO);
+				MRFreePcVramForResource(RES_STARTNTSC_VLO);
+			}
+		}
 		extern int FroggerWin32_SkipFMV(void);
 		if (FroggerWin32_SkipFMV())
 			{
@@ -1363,6 +1371,124 @@ static MR_TEXTURE* MainOptionsComposeArcadeTexture(void)
 
 	if (!src_race)
 		return &im_opt_race;
+	{
+		extern int FroggerWin32_IsPcDisc(void);
+		if (FroggerWin32_IsPcDisc() && !s_arcade_glyph_cached)
+			{
+			/* On PC discs, PS1 Memory Card sprites (im_opt_select_card / OPTION_TEXT_SAVE_FAILED)
+			 * are absent; compose authentic 14px chunky Frogger font "ARCADE" by slicing real glyphs
+			 * from PC im_opt_race (A, R, C, E) and im_opt_paused (D) in VRAM, remapping D's palette
+			 * into src_race's CLUT, and uploading into reserved PC VRAM (x=960, y=472). */
+			static MR_TEXTURE s_pc_arcade_tex;
+			MR_TEXTURE* src_paused = &im_opt_paused;
+			if (src_race->te_h >= 14 && src_race->te_w >= 40 &&
+			    src_paused->te_h >= 14 && src_paused->te_w >= 60 &&
+			    (((src_race->te_tpage_id >> 7) & 3) == 0) &&
+			    (((src_paused->te_tpage_id >> 7) & 3) == 0))
+				{
+				MR_USHORT race_buf[14 * 64], pause_buf[14 * 64];
+				MR_USHORT race_pal[16], pause_pal[16];
+				MR_UBYTE  p_remap[16];
+				MR_RECT   rr, pr, cr;
+				int       r_u0 = src_race->te_u0, p_u0 = src_paused->te_u0;
+				int       r_rx = ((src_race->te_tpage_id & 0xF) * 64) + (r_u0 >> 2);
+				int       r_ry = (((src_race->te_tpage_id >> 4) & 1) * 256) + src_race->te_v0;
+				int       r_rw = ((r_u0 & 3) + (int)src_race->te_w + 3) >> 2;
+				int       p_rx = ((src_paused->te_tpage_id & 0xF) * 64) + (p_u0 >> 2);
+				int       p_ry = (((src_paused->te_tpage_id >> 4) & 1) * 256) + src_paused->te_v0;
+				int       p_rw = ((p_u0 & 3) + (int)src_paused->te_w + 3) >> 2;
+				if (r_rw > 0 && r_rw <= 64 && p_rw > 0 && p_rw <= 64)
+					{
+					DrawSync(0);
+					rr.x = (MR_SHORT)r_rx; rr.y = (MR_SHORT)r_ry; rr.w = (MR_SHORT)r_rw; rr.h = 14;
+					StoreImage(&rr, (MR_ULONG*)race_buf);
+					pr.x = (MR_SHORT)p_rx; pr.y = (MR_SHORT)p_ry; pr.w = (MR_SHORT)p_rw; pr.h = 14;
+					StoreImage(&pr, (MR_ULONG*)pause_buf);
+					cr.x = (MR_SHORT)MR_GET_TEXTURE_CLUT_X(src_race); cr.y = (MR_SHORT)MR_GET_TEXTURE_CLUT_Y(src_race); cr.w = 16; cr.h = 1;
+					StoreImage(&cr, (MR_ULONG*)race_pal);
+					cr.x = (MR_SHORT)MR_GET_TEXTURE_CLUT_X(src_paused); cr.y = (MR_SHORT)MR_GET_TEXTURE_CLUT_Y(src_paused); cr.w = 16; cr.h = 1;
+					StoreImage(&cr, (MR_ULONG*)pause_pal);
+					DrawSync(0);
+
+					/* Map im_opt_paused CLUT indices to nearest color in src_race CLUT */
+					p_remap[0] = 0;
+					for (int pi = 1; pi < 16; pi++) {
+						MR_USHORT c = pause_pal[pi];
+						if (c == 0) { p_remap[pi] = 0; continue; }
+						int cr5 = c & 31, cg5 = (c >> 5) & 31, cb5 = (c >> 10) & 31;
+						int best = 1, best_d = 0x7FFFFFFF;
+						for (int ri = 1; ri < 16; ri++) {
+							MR_USHORT rc = race_pal[ri];
+							if (rc == 0) continue;
+							int dr = cr5 - (rc & 31), dg = cg5 - ((rc >> 5) & 31), db = cb5 - ((rc >> 10) & 31);
+							int d = dr * dr + dg * dg + db * db;
+							if (d < best_d) { best_d = d; best = ri; }
+						}
+						p_remap[pi] = (MR_UBYTE)best;
+					}
+
+					/* Letter slices: A(race 10..20), R(race 1..10), C(race 20..30), A(race 10..20), D(paused 50..60), E(race 30..40) */
+					static const struct { int from_paused; int x0; int x1; } k_let[6] = {
+						{ 0, 10, 20 }, /* A */
+						{ 0,  1, 10 }, /* R */
+						{ 0, 20, 30 }, /* C */
+						{ 0, 10, 20 }, /* A */
+						{ 1, 50, 60 }, /* D */
+						{ 0, 30, 40 }, /* E */
+					};
+					MR_USHORT vbuf[14 * 16];
+					memset(vbuf, 0, sizeof(vbuf));
+					int dx = 1;
+					for (int li = 0; li < 6; li++) {
+						int lw = k_let[li].x1 - k_let[li].x0;
+						for (int sy = 0; sy < 14; sy++) {
+							for (int lx = 0; lx < lw; lx++) {
+								int sx = k_let[li].x0 + lx;
+								MR_UBYTE nib;
+								if (k_let[li].from_paused) {
+									int ppx = (p_u0 & 3) + sx;
+									nib = (MR_UBYTE)((pause_buf[sy * p_rw + (ppx >> 2)] >> ((ppx & 3) * 4)) & 0xFu);
+									nib = p_remap[nib];
+								} else {
+									int rpx = (r_u0 & 3) + sx;
+									nib = (MR_UBYTE)((race_buf[sy * r_rw + (rpx >> 2)] >> ((rpx & 3) * 4)) & 0xFu);
+								}
+								int px = dx + lx;
+								if (px >= 0 && px < 64 && nib != 0) {
+									vbuf[sy * 16 + (px >> 2)] |= (MR_USHORT)((nib & 0xFu) << ((px & 3) * 4));
+								}
+							}
+						}
+						dx += lw;
+					}
+					int out_w = (dx + 1 <= 64) ? (dx + 1) : 64;
+					int race_abr = (src_race->te_tpage_id >> 5) & 3;
+					MR_RECT tr = { 960, 472, 16, 14 };
+					DrawSync(0);
+					LoadImage(&tr, (MR_ULONG*)vbuf);
+					DrawSync(0);
+					{
+						extern void GfxFX_InvalidateVramRect(short vx, short vy, short vw, short vh);
+						GfxFX_InvalidateVramRect(tr.x, tr.y, tr.w, tr.h);
+					}
+					s_pc_arcade_tex.te_flags    = src_race->te_flags;
+					s_pc_arcade_tex.te_w        = (MR_UBYTE)out_w;
+					s_pc_arcade_tex.te_h        = 14;
+					s_pc_arcade_tex.te_tpage_id = (MR_USHORT)getTPage(0, race_abr, 960, 256);
+					s_pc_arcade_tex.te_clut_id  = src_race->te_clut_id;
+					s_pc_arcade_tex.te_u0       = 0;
+					s_pc_arcade_tex.te_v0       = 472 - 256;
+					s_pc_arcade_tex.te_u1       = (MR_UBYTE)out_w;
+					s_pc_arcade_tex.te_v1       = 472 - 256;
+					s_pc_arcade_tex.te_u2       = 0;
+					s_pc_arcade_tex.te_v2       = (472 - 256) + 14;
+					s_pc_arcade_tex.te_u3       = (MR_UBYTE)out_w;
+					s_pc_arcade_tex.te_v3       = (472 - 256) + 14;
+					return &s_pc_arcade_tex;
+					}
+				}
+			}
+	}
 	if (!s_arcade_glyph_cached || s_arcade_glyph_w <= 0 || s_arcade_glyph_w > 64 || s_arcade_glyph_h != 14)
 		return src_race;
 	if (!dst || dst->te_h < 14 || (((dst->te_tpage_id >> 7) & 3) != 0))
@@ -1434,6 +1560,10 @@ static MR_TEXTURE* MainOptionsComposeArcadeTexture(void)
 	DrawSync(0);
 	LoadImage(&r, (MR_ULONG*)dst_buf);
 	DrawSync(0);
+	{
+		extern void GfxFX_InvalidateVramRect(short vx, short vy, short vw, short vh);
+		GfxFX_InvalidateVramRect(r.x, r.y, r.w, r.h);
+	}
 
 	dst->te_w  = (MR_UBYTE)s_arcade_glyph_w;
 	dst->te_h  = (MR_UBYTE)h;
@@ -5076,6 +5206,10 @@ static void opt_compose_pond_label_4bpp(MR_TEXTURE* dst,
 	DrawSync(0);
 	LoadImage(&r, (MR_ULONG*)dst_buf);
 	DrawSync(0);
+	{
+		extern void GfxFX_InvalidateVramRect(short vx, short vy, short vw, short vh);
+		GfxFX_InvalidateVramRect(r.x, r.y, r.w, r.h);
+	}
 
 	dst->te_w  = (MR_UBYTE)total_w;
 	dst->te_u1 = (MR_UBYTE)(dst->te_u0 + total_w);
@@ -5247,6 +5381,10 @@ static void opt_upload_cached_pond_label_4bpp(MR_TEXTURE* dst, const MR_UBYTE* s
 	DrawSync(0);
 	LoadImage(&r, (MR_ULONG*)dst_buf);
 	DrawSync(0);
+	{
+		extern void GfxFX_InvalidateVramRect(short vx, short vy, short vw, short vh);
+		GfxFX_InvalidateVramRect(r.x, r.y, r.w, r.h);
+	}
 
 	dst->te_w  = (MR_UBYTE)total_w;
 	dst->te_h  = (MR_UBYTE)copy_h;
@@ -5289,11 +5427,182 @@ static void OptionsCaptureNativePondLabels(void)
 		s_pond_labels_cached = 1;
 }
 
+typedef struct {
+	const MR_TEXTURE* src;
+	int               x0;
+	int               x1;
+	int               y_ofs;
+	int               gap;
+} OptPcPondGlyphSpan;
+
+static void opt_compose_pc_pond_label_4bpp(MR_TEXTURE* dst, const MR_TEXTURE* ref_tex,
+                                           int dst_vx, int dst_vy, int dst_words,
+                                           const OptPcPondGlyphSpan* spans, int num_spans)
+{
+	MR_USHORT dst_buf[16 * 64];
+	MR_USHORT src_buf[16 * 64];
+	MR_USHORT ref_pal[16];
+	MR_USHORT src_pal[16];
+	MR_UBYTE  remap[16];
+	MR_RECT   r;
+	int       k, cx, x, y, i, j, total_w = 0;
+
+	if (!dst || !ref_tex || !spans || num_spans <= 0 || dst_words <= 0 || dst_words > 64)
+		return;
+	if (((ref_tex->te_tpage_id >> 7) & 3) != 0)
+		return;
+	for (k = 0; k < num_spans; k++)
+		{
+		const MR_TEXTURE* s = spans[k].src;
+		if (!s || s->te_h < 12 || s->te_h > 16 || (((s->te_tpage_id >> 7) & 3) != 0))
+			return;
+		if (spans[k].x0 < 0 || spans[k].x1 <= spans[k].x0 || spans[k].x1 > (int)s->te_w)
+			return;
+		total_w += (spans[k].x1 - spans[k].x0) + spans[k].gap;
+		}
+	if (total_w <= 0 || total_w > dst_words * 4 || total_w > 252)
+		return;
+
+	DrawSync(0);
+	{
+		MR_RECT cr;
+		cr.x = (MR_SHORT)MR_GET_TEXTURE_CLUT_X(ref_tex);
+		cr.y = (MR_SHORT)MR_GET_TEXTURE_CLUT_Y(ref_tex);
+		cr.w = 16; cr.h = 1;
+		StoreImage(&cr, (MR_ULONG*)ref_pal);
+	}
+
+	memset(dst_buf, 0, sizeof(dst_buf));
+	cx = 0;
+	for (k = 0; k < num_spans; k++)
+		{
+		const MR_TEXTURE* s = spans[k].src;
+		int src_u0 = (int)s->te_u0;
+		int src_rx = ((s->te_tpage_id & 0xf) << 6) + (src_u0 >> 2);
+		int src_ry = ((s->te_tpage_id & 0x10) << 4) + (int)s->te_v0;
+		int src_rw = ((src_u0 + (int)s->te_w + 3) >> 2) - (src_u0 >> 2);
+		int src_h  = (int)s->te_h;
+		if (src_rw <= 0 || src_rw > 64)
+			return;
+
+		{
+			MR_RECT cr;
+			cr.x = (MR_SHORT)MR_GET_TEXTURE_CLUT_X(s);
+			cr.y = (MR_SHORT)MR_GET_TEXTURE_CLUT_Y(s);
+			cr.w = 16; cr.h = 1;
+			StoreImage(&cr, (MR_ULONG*)src_pal);
+			remap[0] = 0;
+			for (i = 1; i < 16; i++)
+				{
+				if (src_pal[i] == 0) { remap[i] = 0; continue; }
+				int sr = (int)(src_pal[i] & 31);
+				int sg = (int)((src_pal[i] >> 5) & 31);
+				int sb = (int)((src_pal[i] >> 10) & 31);
+				int best = 1, best_d = 0x7fffffff;
+				for (j = 1; j < 16; j++)
+					{
+					if (ref_pal[j] == 0) continue;
+					int dr = sr - (int)(ref_pal[j] & 31);
+					int dg = sg - (int)((ref_pal[j] >> 5) & 31);
+					int db = sb - (int)((ref_pal[j] >> 10) & 31);
+					int d = dr * dr + dg * dg + db * db;
+					if (d < best_d) { best_d = d; best = j; }
+					}
+				remap[i] = (MR_UBYTE)best;
+				}
+		}
+
+		r.x = (MR_SHORT)src_rx; r.y = (MR_SHORT)src_ry; r.w = (MR_SHORT)src_rw; r.h = (MR_SHORT)src_h;
+		StoreImage(&r, (MR_ULONG*)src_buf);
+		for (y = 0; y < src_h; y++)
+			{
+			int dy = y + spans[k].y_ofs;
+			if (dy < 0 || dy >= 16)
+				continue;
+			for (x = spans[k].x0; x < spans[k].x1; x++)
+				{
+				int sb = (src_u0 & 3) + x;
+				MR_UBYTE idx = (MR_UBYTE)((src_buf[y * src_rw + (sb >> 2)] >> ((sb & 3) * 4)) & 0xfu);
+				int dx = cx + (x - spans[k].x0);
+				if (idx != 0 && dx >= 0 && dx < dst_words * 4)
+					{
+					int dw = dx >> 2;
+					int ds = (dx & 3) * 4;
+					MR_USHORT word = dst_buf[dy * dst_words + dw];
+					word = (MR_USHORT)((word & ~(0xfu << ds)) | ((MR_USHORT)remap[idx] << ds));
+					dst_buf[dy * dst_words + dw] = word;
+					}
+				}
+			}
+		cx += (spans[k].x1 - spans[k].x0) + spans[k].gap;
+		}
+
+	r.x = (MR_SHORT)dst_vx; r.y = (MR_SHORT)dst_vy; r.w = (MR_SHORT)dst_words; r.h = 16;
+	DrawSync(0);
+	LoadImage(&r, (MR_ULONG*)dst_buf);
+	DrawSync(0);
+	{
+		extern void GfxFX_InvalidateVramRect(short vx, short vy, short vw, short vh);
+		GfxFX_InvalidateVramRect(r.x, r.y, r.w, r.h);
+	}
+
+	{
+		int abr = (ref_tex->te_tpage_id >> 5) & 3;
+		int v0  = dst_vy - 256;
+		dst->te_flags    = ref_tex->te_flags;
+		dst->te_w        = (MR_UBYTE)total_w;
+		dst->te_h        = 16;
+		dst->te_u0       = 0;
+		dst->te_v0       = (MR_UBYTE)v0;
+		dst->te_u1       = (MR_UBYTE)total_w;
+		dst->te_v1       = (MR_UBYTE)v0;
+		dst->te_u2       = 0;
+		dst->te_v2       = (MR_UBYTE)(v0 + 16);
+		dst->te_u3       = (MR_UBYTE)total_w;
+		dst->te_v3       = (MR_UBYTE)(v0 + 16);
+		dst->te_tpage_id = getTPage(0, abr, 896, 256);
+		dst->te_clut_id  = ref_tex->te_clut_id;
+	}
+}
+
 static void OptionsPatchNativePondLabels(void)
 {
 	static MR_UBYTE s_orig_load_w[MAX_NUM_LANGUAGES] = { 0 };
 	static MR_UBYTE s_orig_save_w[MAX_NUM_LANGUAGES] = { 0 };
 	MR_ULONG lang = (Game_language < MAX_NUM_LANGUAGES) ? Game_language : GAME_LANGUAGE_ENGLISH;
+
+	{
+		extern int FroggerWin32_IsPcDisc(void);
+		if (FroggerWin32_IsPcDisc())
+			{
+			/* On PC discs, PS1 Memory Card sprites (im_opt_load_hs / im_opt_save_hs / im_opt_select_card)
+			 * are absent; compose 16px Frogger font "VIDEO OPTIONS" and "GAMEPLAY OPTIONS" from PC-present
+			 * FIXE_VRAM + OPTE_RAM sprites into reserved PC VRAM (896, 456) and (896, 472). */
+			static const OptPcPondGlyphSpan k_pc_video_spans[] = {
+				{ &im_opt_view_hs,   1,  13, 0,  1 }, /* V */
+				{ &im_opt_view_hs,  13,  18, 0,  1 }, /* I */
+				{ &im_played,       50,  59, 0,  1 }, /* D */
+				{ &im_opt_view_hs,  18,  28, 0,  1 }, /* E */
+				{ &im_opt_view_hs, 129, 139, 0, 10 }, /* O + space */
+				{ &im_opt_options,   3,  71, 1,  0 }, /* OPTIONS */
+			};
+			static const OptPcPondGlyphSpan k_pc_gameplay_spans[] = {
+				{ &im_opt_view_hs,  72,  83, 0,  1 }, /* G */
+				{ &im_played,       20,  31, 0,  1 }, /* A */
+				{ &im_total_time,   75,  88, 1,  1 }, /* M */
+				{ &im_opt_view_hs,  18,  28, 0,  1 }, /* E */
+				{ &im_played,        3,  40, 0, 10 }, /* PLAY + space */
+				{ &im_opt_options,   3,  71, 1,  0 }, /* OPTIONS */
+			};
+			opt_compose_pc_pond_label_4bpp(Options_title_textures[lang][2], &im_opt_view_hs,
+			                               896, 456, 36, k_pc_video_spans,
+			                               (int)(sizeof(k_pc_video_spans) / sizeof(k_pc_video_spans[0])));
+			opt_compose_pc_pond_label_4bpp(Options_title_textures[lang][3], &im_opt_view_hs,
+			                               896, 472, 44, k_pc_gameplay_spans,
+			                               (int)(sizeof(k_pc_gameplay_spans) / sizeof(k_pc_gameplay_spans[0])));
+			return;
+			}
+	}
 
 	if (!s_pond_labels_cached)
 		return;
@@ -7659,6 +7968,16 @@ MR_VOID	UnloadOptionsResources(MR_VOID)
 		// Deintialise water
 		HSDeinitialiseWater();
 		}
+#ifdef FROGGER_WIN32_PORT
+	{
+		extern int FroggerWin32_IsPcDisc(void);
+		extern void MRFreePcVramForResource(MR_ULONG res_id);
+		if (FroggerWin32_IsPcDisc()) {
+			MRFreePcVramForResource(RES_OPT_VRAM_VLO);
+			MRFreePcVramForResource(Opt_resource_files[Game_language]);
+		}
+	}
+#endif
 }
 
 

@@ -1160,9 +1160,33 @@ MR_VOID	HSViewUpdate_MODE_SELECTING_automatic_reached_level(MR_VOID)
 	MRSNDPlaySound(SFX_GEN_FROG_CROAK,NULL,0,0);
 
 	// Download "world" VLO
+#ifdef FROGGER_WIN32_PORT
+	{
+		extern int FroggerWin32_IsPcDisc(void);
+		MR_ULONG wid_res = Sel_vlo_res_id[Sel_work_level_ptr->li_world_id];
+		if (!FroggerWin32_IsPcDisc()) {
+			MRAllocPackedResource(wid_res);
+			MRProcessVLO(wid_res, MR_GET_RESOURCE_ADDR(wid_res));
+			MRFreePackedResource(wid_res);
+		} else {
+			MR_RESINFO* ri = &MRResource_base.rb_resource_info[wid_res];
+			MR_BOOL was_loaded = (ri->ri_address != NULL);
+			if (!was_loaded) MRLoadResource(wid_res);
+			if (ri->ri_flags & MR_RES_TYPE_DEPACK_MANUAL) {
+				MRAllocPackedResource(wid_res);
+				MRProcessVLO(wid_res, MR_GET_RESOURCE_ADDR(wid_res));
+				MRFreePackedResource(wid_res);
+			} else {
+				MRProcessResource(wid_res);
+			}
+			if (!was_loaded) MRUnloadResource(wid_res);
+		}
+	}
+#else
 	MRAllocPackedResource(Sel_vlo_res_id[Sel_work_level_ptr->li_world_id]);
 	MRProcessVLO(Sel_vlo_res_id[Sel_work_level_ptr->li_world_id],MR_GET_RESOURCE_ADDR(Sel_vlo_res_id[Sel_work_level_ptr->li_world_id]));
 	MRFreePackedResource(Sel_vlo_res_id[Sel_work_level_ptr->li_world_id]);
+#endif
 
 	// Spin out level
 	level_ptr 				= Sel_work_level_ptr;
@@ -1446,9 +1470,21 @@ MR_VOID	HSViewUpdate_MODE_SELECTING_manual(MR_VOID)
 				MRSNDPlaySound(SFX_GEN_FROG_CROAK,NULL,0,0);
 
 				// Download "world" VLO
+#ifdef FROGGER_WIN32_PORT
+				{
+					extern int FroggerWin32_IsPcDisc(void);
+					MR_ULONG wid_res = Sel_vlo_res_id[Sel_work_level_ptr->li_world_id];
+					if (!FroggerWin32_IsPcDisc()) {
+						MRAllocPackedResource(wid_res);
+						MRProcessVLO(wid_res, MR_GET_RESOURCE_ADDR(wid_res));
+						MRFreePackedResource(wid_res);
+					}
+				}
+#else
 				MRAllocPackedResource(Sel_vlo_res_id[Sel_work_level_ptr->li_world_id]);
 				MRProcessVLO(Sel_vlo_res_id[Sel_work_level_ptr->li_world_id],MR_GET_RESOURCE_ADDR(Sel_vlo_res_id[Sel_work_level_ptr->li_world_id]));
 				MRFreePackedResource(Sel_vlo_res_id[Sel_work_level_ptr->li_world_id]);
+#endif
 
 				Sel_game_mode = SEL_GAME_MODE_SHOW_LEVEL_INFO;
 				SelectEnableSpinMOF(level_ptr);

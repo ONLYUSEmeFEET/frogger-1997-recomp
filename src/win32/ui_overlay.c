@@ -6,6 +6,7 @@
 #include "ui_overlay.h"
 #include "arcade_mode.h"
 #include "win32_config.h"
+#include "pc_ui_icons_data.h"
 #include "PsyX/PsyX_public.h"
 #include "PsyX/common/glad.h"
 #include <SDL.h>
@@ -677,9 +678,68 @@ static void create_font_atlas(void) {
     free(px);
 }
 
+static int load_embedded_pc_icons(void) {
+    GLuint tmp_icons[UI_ICON_COUNT] = { 0 };
+    int loaded = 0;
+    for (int s = 0; s < UI_ICON_COUNT; s++) {
+        int w = g_pc_ui_icons[s].width;
+        int h = g_pc_ui_icons[s].height;
+        const uint8_t* rle = g_pc_ui_icons[s].rle;
+        uint32_t rle_len = g_pc_ui_icons[s].rle_len;
+        if (w <= 0 || h <= 0 || !rle || rle_len == 0) continue;
+
+        size_t npix = (size_t)w * (size_t)h;
+        uint8_t* rgba = (uint8_t*)calloc(npix * 4u, 1);
+        if (!rgba) continue;
+
+        uint32_t pos = 0;
+        size_t px = 0;
+        while (pos < rle_len && px < npix) {
+            uint8_t cmd = rle[pos++];
+            if ((cmd & 0x80u) == 0u) {
+                size_t run = (size_t)cmd + 1u;
+                px += run;
+            } else {
+                size_t run = (size_t)(cmd & 0x7Fu) + 1u;
+                for (size_t k = 0; k < run && px < npix && pos + 3u <= rle_len; k++) {
+                    rgba[px * 4u + 0u] = rle[pos++];
+                    rgba[px * 4u + 1u] = rle[pos++];
+                    rgba[px * 4u + 2u] = rle[pos++];
+                    rgba[px * 4u + 3u] = 255u;
+                    px++;
+                }
+            }
+        }
+
+        int linear = (s <= UI_ICON_NONE) ? 1 : 0;
+        tmp_icons[s] = upload_rgba_texture(rgba, w, h, linear);
+        free(rgba);
+        if (tmp_icons[s]) loaded++;
+    }
+
+    if (loaded == UI_ICON_COUNT) {
+        for (int s = 0; s < UI_ICON_COUNT; s++) {
+            s_ui_icons[s] = tmp_icons[s];
+        }
+        printf("[UI] Loaded built-in 1997 PC OPT_VRAM.VLO device & 1UP-4UP art.\n");
+        fflush(stdout);
+        return 1;
+    }
+    for (int s = 0; s < UI_ICON_COUNT; s++) {
+        if (tmp_icons[s]) glDeleteTextures(1, &tmp_icons[s]);
+    }
+    return 0;
+}
+
 void UI_Init(void) {
     if (s_ui_inited) return;
     s_ui_inited = 1;
+
+    GLint prev_tex = 0, prev_vbo = 0, prev_vao = 0, prev_unpack = 4;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex);
+    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prev_vbo);
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prev_vao);
+    glGetIntegerv(GL_UNPACK_ALIGNMENT, &prev_unpack);
 
     GLuint vs = compile_shader(GL_VERTEX_SHADER, s_ui_vs_src);
     GLuint fs = compile_shader(GL_FRAGMENT_SHADER, s_ui_fs_src);
@@ -724,26 +784,24 @@ void UI_Init(void) {
 
     s_ui_verts = (UiVertex*)malloc(sizeof(UiVertex) * UI_MAX_VERTS);
 
-    /* Load authentic 1997 PC OPT_VRAM.VLO device & 1UP-4UP art (or procedural fallback) */
+    /* Load authentic 1997 PC OPT_VRAM.VLO device & 1UP-4UP art (disc first, then built-in PC art) */
     s_ui_pc_icons_ok = 0;
-    int skip_pc_disc = (strcmp(g_frogger_cfg.pc_disc_image, "none") == 0 ||
-                        strcmp(g_frogger_cfg.pc_disc_image, "NONE") == 0);
-    if (!skip_pc_disc) {
-        if (g_frogger_cfg.pc_disc_image[0]) {
-            s_ui_pc_icons_ok = try_load_pc_icons_from_disc(g_frogger_cfg.pc_disc_image);
-        }
-        if (!s_ui_pc_icons_ok) {
-            s_ui_pc_icons_ok = try_load_pc_icons_from_disc("resources/discs/Frogger v3.0e [PC]/Frogger.bin");
-        }
-        if (!s_ui_pc_icons_ok) {
-            s_ui_pc_icons_ok = try_load_pc_icons_from_disc("resources/discs/FroggerPC/FROGGER.bin");
-        }
+    if (g_frogger_cfg.disc_image[0]) {
+        s_ui_pc_icons_ok = try_load_pc_icons_from_disc(g_frogger_cfg.disc_image);
+    }
+    if (!s_ui_pc_icons_ok && g_frogger_cfg.pc_disc_image[0] &&
+        _stricmp(g_frogger_cfg.pc_disc_image, "none") != 0) {
+        s_ui_pc_icons_ok = try_load_pc_icons_from_disc(g_frogger_cfg.pc_disc_image);
     }
     if (!s_ui_pc_icons_ok) {
-        printf("[UI] PC disc image not found; using built-in procedural device & 1UP-4UP icons.\n");
-        fflush(stdout);
+        s_ui_pc_icons_ok = load_embedded_pc_icons();
     }
     create_fallback_icons();
+
+    glPixelStorei(GL_UNPACK_ALIGNMENT, prev_unpack);
+    glBindTexture(GL_TEXTURE_2D, (GLuint)prev_tex);
+    glBindBuffer(GL_ARRAY_BUFFER, (GLuint)prev_vbo);
+    glBindVertexArray((GLuint)prev_vao);
 }
 
 void UI_Shutdown(void) {

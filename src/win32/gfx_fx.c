@@ -317,6 +317,126 @@ static int          s_hd_scan_dirty = 1;
 static int          s_hd_id_to_idx[GFX_MAX_VLO_SLOTS]; /* -1 if no HD override for ts_id */
 static int          s_hd_lookup_inited = 0;
 
+/* PC 32-bit True-Color GL_RGBA8 textures (indexed by PC ts_id, bucketed by tpage_key & 0x1F) */
+static GLuint       s_pc_tc_tex[GFX_MAX_VLO_SLOTS];
+static uint8_t      s_pc_tc_bucket[GFX_MAX_VLO_SLOTS];
+static int16_t      s_pc_tc_head[32];
+static int16_t      s_pc_tc_next[GFX_MAX_VLO_SLOTS];
+static int          s_pc_tc_count = 0;
+static int          s_pc_tc_inited = 0;
+
+static void ensure_pc_tc_init(void) {
+    if (!s_pc_tc_inited) {
+        for (int i = 0; i < 32; i++) s_pc_tc_head[i] = -1;
+        for (int i = 0; i < GFX_MAX_VLO_SLOTS; i++) {
+            s_pc_tc_tex[i] = 0;
+            s_pc_tc_next[i] = -1;
+            s_pc_tc_bucket[i] = 0xFFu;
+        }
+        s_pc_tc_count = 0;
+        s_pc_tc_inited = 1;
+    }
+}
+
+static void pc_tc_unlink(int ts_id) {
+    uint8_t b = s_pc_tc_bucket[ts_id];
+    if (b >= 32u) return;
+    int16_t prev = -1;
+    int16_t cur  = s_pc_tc_head[b];
+    while (cur >= 0) {
+        if (cur == ts_id) {
+            if (prev < 0) s_pc_tc_head[b] = s_pc_tc_next[cur];
+            else          s_pc_tc_next[prev] = s_pc_tc_next[cur];
+            s_pc_tc_next[cur] = -1;
+            s_pc_tc_bucket[cur] = 0xFFu;
+            return;
+        }
+        prev = cur;
+        cur  = s_pc_tc_next[cur];
+    }
+    s_pc_tc_bucket[ts_id] = 0xFFu;
+}
+
+static void free_all_pc_tc_textures(int has_gl_ctx) {
+    ensure_pc_tc_init();
+    if (has_gl_ctx && s_pc_tc_count > 0) {
+        GLint prev_tex = 0, prev_active = GL_TEXTURE0;
+        glGetIntegerv(GL_ACTIVE_TEXTURE, &prev_active);
+        glActiveTexture(GL_TEXTURE0);
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        for (int i = 0; i < GFX_MAX_VLO_SLOTS; i++) {
+            if (s_pc_tc_tex[i]) {
+                glDeleteTextures(1, &s_pc_tc_tex[i]);
+                s_pc_tc_tex[i] = 0;
+            }
+        }
+        glBindTexture(GL_TEXTURE_2D, (GLuint)prev_tex);
+        glActiveTexture(prev_active);
+    } else {
+        for (int i = 0; i < GFX_MAX_VLO_SLOTS; i++) s_pc_tc_tex[i] = 0;
+    }
+    for (int i = 0; i < 32; i++) s_pc_tc_head[i] = -1;
+    for (int i = 0; i < GFX_MAX_VLO_SLOTS; i++) { s_pc_tc_next[i] = -1; s_pc_tc_bucket[i] = 0xFFu; }
+    s_pc_tc_count = 0;
+}
+
+void GfxFX_UploadPcTrueColor(int ts_id, uint16_t tpage_id, int w, int h, const uint8_t* rgba) {
+    if (ts_id < 0 || ts_id >= GFX_MAX_VLO_SLOTS || w <= 0 || h <= 0 || !rgba) return;
+    if (SDL_GL_GetCurrentContext() == NULL) return;
+    ensure_pc_tc_init();
+
+    GLint prev_tex = 0, prev_unpack = 4, prev_active = GL_TEXTURE0;
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &prev_active);
+    glActiveTexture(GL_TEXTURE0);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex);
+    glGetIntegerv(GL_UNPACK_ALIGNMENT, &prev_unpack);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+
+    if (s_pc_tc_tex[ts_id] == 0) {
+        glGenTextures(1, &s_pc_tc_tex[ts_id]);
+        s_pc_tc_count++;
+    }
+    GLint filt = g_frogger_cfg.bilinear_filter ? GL_LINEAR : GL_NEAREST;
+    glBindTexture(GL_TEXTURE_2D, s_pc_tc_tex[ts_id]);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filt);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filt);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+
+    glPixelStorei(GL_UNPACK_ALIGNMENT, prev_unpack);
+    glBindTexture(GL_TEXTURE_2D, (GLuint)prev_tex);
+    glActiveTexture(prev_active);
+
+    uint8_t b = (uint8_t)(tpage_id & 0x1Fu);
+    if (s_pc_tc_bucket[ts_id] != b) {
+        pc_tc_unlink(ts_id);
+        s_pc_tc_next[ts_id] = s_pc_tc_head[b];
+        s_pc_tc_head[b]     = (int16_t)ts_id;
+        s_pc_tc_bucket[ts_id] = b;
+    }
+}
+
+void GfxFX_UpdatePcTrueColorFilter(int bilinear) {
+    if (!s_pc_tc_inited || s_pc_tc_count <= 0) return;
+    if (SDL_GL_GetCurrentContext() == NULL) return;
+    GLint prev_tex = 0, prev_active = GL_TEXTURE0;
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &prev_active);
+    glActiveTexture(GL_TEXTURE0);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex);
+    GLint filt = bilinear ? GL_LINEAR : GL_NEAREST;
+    for (int i = 0; i < GFX_MAX_VLO_SLOTS; i++) {
+        if (s_pc_tc_tex[i]) {
+            glBindTexture(GL_TEXTURE_2D, s_pc_tc_tex[i]);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filt);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filt);
+        }
+    }
+    glBindTexture(GL_TEXTURE_2D, (GLuint)prev_tex);
+    glActiveTexture(prev_active);
+}
+
 static void ensure_hd_lookup_init(void) {
     if (!s_hd_lookup_inited) {
         for (int i = 0; i < GFX_MAX_VLO_SLOTS; i++) s_hd_id_to_idx[i] = -1;
@@ -333,7 +453,9 @@ int GfxFX_GetLoadedHDTextureCount(void) {
 }
 
 int GfxFX_HasActiveHDTextures(void) {
-    return (g_frogger_cfg.hd_textures && s_hd_tex_count > 0) ? 1 : 0;
+    if (g_frogger_cfg.hd_textures && s_hd_tex_count > 0) return 1;
+    if (g_frogger_cfg.pc_true_color && s_pc_tc_count > 0) return 1;
+    return 0;
 }
 
 static void free_all_hd_textures(int has_gl_ctx) {
@@ -482,27 +604,61 @@ void GfxFX_OnVloTextureFreed(int ts_id) {
     }
 }
 
+void GfxFX_InvalidateVramRect(int16_t vx, int16_t vy, int16_t vw, int16_t vh) {
+    if (vw <= 0 || vh <= 0) return;
+    int nx0 = vx, ny0 = vy, nx1 = vx + vw, ny1 = vy + vh;
+    for (int i = 0; i < GFX_MAX_VLO_SLOTS; i++) {
+        if (!s_vlo_slots[i].valid) continue;
+        int ox0 = s_vlo_slots[i].vx, oy0 = s_vlo_slots[i].vy;
+        int ox1 = ox0 + s_vlo_slots[i].vw, oy1 = oy0 + s_vlo_slots[i].vh;
+        if (nx0 < ox1 && nx1 > ox0 && ny0 < oy1 && ny1 > oy0) {
+            s_vlo_slots[i].valid = 0;
+        }
+    }
+}
+
 int GfxFX_LookupHDTexture(uint16_t tpage_id, uint8_t minU, uint8_t minV, uint8_t maxU, uint8_t maxV,
                           unsigned* out_gl_tex, uint16_t* out_u0, uint16_t* out_v0,
                           uint16_t* out_w, uint16_t* out_h) {
-    if (!g_frogger_cfg.hd_textures || s_hd_tex_count <= 0) return 0;
     uint16_t tp_key = (uint16_t)(tpage_id & 0x19Fu);
     int qminU = (int)minU, qminV = (int)minV;
     int qmaxU = (int)maxU, qmaxV = (int)maxV;
 
-    for (int i = 0; i < s_hd_tex_count; i++) {
-        int tid = s_hd_textures[i].ts_id;
-        const VloSlotEntry* s = &s_vlo_slots[tid];
-        if (!s->valid || s->tpage_key != tp_key) continue;
-        int su0 = (int)s->u0, sv0 = (int)s->v0;
-        int su1 = su0 + (int)s->w, sv1 = sv0 + (int)s->h;
-        if (qminU >= su0 && qmaxU <= su1 && qminV >= sv0 && qmaxV <= sv1) {
-            if (out_gl_tex) *out_gl_tex = (unsigned)s_hd_textures[i].gl_tex;
-            if (out_u0)     *out_u0     = (uint16_t)su0;
-            if (out_v0)     *out_v0     = (uint16_t)sv0;
-            if (out_w)      *out_w      = s->w;
-            if (out_h)      *out_h      = s->h;
-            return 1;
+    /* 1. Custom PNG HD texture packs take highest priority when enabled */
+    if (g_frogger_cfg.hd_textures && s_hd_tex_count > 0) {
+        for (int i = 0; i < s_hd_tex_count; i++) {
+            int tid = s_hd_textures[i].ts_id;
+            const VloSlotEntry* s = &s_vlo_slots[tid];
+            if (!s->valid || s->tpage_key != tp_key) continue;
+            int su0 = (int)s->u0, sv0 = (int)s->v0;
+            int su1 = su0 + (int)s->w, sv1 = sv0 + (int)s->h;
+            if (qminU >= su0 && qmaxU <= su1 && qminV >= sv0 && qmaxV <= sv1) {
+                if (out_gl_tex) *out_gl_tex = (unsigned)s_hd_textures[i].gl_tex;
+                if (out_u0)     *out_u0     = (uint16_t)su0;
+                if (out_v0)     *out_v0     = (uint16_t)sv0;
+                if (out_w)      *out_w      = s->w;
+                if (out_h)      *out_h      = s->h;
+                return 1;
+            }
+        }
+    }
+
+    /* 2. Native 32-bit PC True-Color textures (bucketed by tpage_id & 0x1F) */
+    if (g_frogger_cfg.pc_true_color && s_pc_tc_count > 0 && s_pc_tc_inited) {
+        uint8_t b = (uint8_t)(tpage_id & 0x1Fu);
+        for (int16_t tid = s_pc_tc_head[b]; tid >= 0; tid = s_pc_tc_next[tid]) {
+            const VloSlotEntry* s = &s_vlo_slots[tid];
+            if (!s->valid || s->tpage_key != tp_key || !s_pc_tc_tex[tid]) continue;
+            int su0 = (int)s->u0, sv0 = (int)s->v0;
+            int su1 = su0 + (int)s->w, sv1 = sv0 + (int)s->h;
+            if (qminU >= su0 && qmaxU <= su1 && qminV >= sv0 && qmaxV <= sv1) {
+                if (out_gl_tex) *out_gl_tex = (unsigned)s_pc_tc_tex[tid];
+                if (out_u0)     *out_u0     = (uint16_t)su0;
+                if (out_v0)     *out_v0     = (uint16_t)sv0;
+                if (out_w)      *out_w      = s->w;
+                if (out_h)      *out_h      = s->h;
+                return 1;
+            }
         }
     }
     return 0;
@@ -1125,6 +1281,7 @@ void GfxFX_CompositeBeforeHUD(void) {
 void GfxFX_Shutdown(void) {
     int has_ctx = (SDL_GL_GetCurrentContext() != NULL) ? 1 : 0;
     free_all_hd_textures(has_ctx);
+    free_all_pc_tc_textures(has_ctx);
     if (has_ctx) {
         destroy_fbos();
         if (s_prog_bright)    { glDeleteProgram(s_prog_bright);    s_prog_bright    = 0; }

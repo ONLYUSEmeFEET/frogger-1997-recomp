@@ -2682,7 +2682,19 @@ MR_VOID	MapUpdateAnimatedPolys(MR_VOID)
 				if (++map_anim->ma_current_cel == map_anim->ma_numcels)
 					map_anim->ma_current_cel = 0;
 
+#ifdef FROGGER_WIN32_PORT
+				{
+					extern int FroggerWin32_IsPcDisc(void);
+					extern const unsigned short* FroggerWin32_GetPcMapTxl(int map_id, int* out_max_len);
+					MR_USHORT cel_id = map_anim->ma_cel_list[map_anim->ma_current_cel];
+					map_anim->ma_texture = (FroggerWin32_IsPcDisc() &&
+						FroggerWin32_GetPcMapTxl((int)Game_map, NULL) != NULL &&
+						MRTexture_list_ptr && cel_id < 2048)
+						? MRTexture_list_ptr[cel_id] : bmp_pointers[cel_id];
+				}
+#else
 				map_anim->ma_texture = bmp_pointers[map_anim->ma_cel_list[map_anim->ma_current_cel]];
+#endif
 				}
 			}
 

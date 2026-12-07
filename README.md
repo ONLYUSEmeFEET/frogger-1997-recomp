@@ -65,7 +65,7 @@ High-FPS Interpolation • True 16:9 Widescreen • 1981 Arcade Mode • 4-Playe
 - **Custom Mod Packs (`mods/frogs/<pack>/`) & Model Export (`exports/`)** – Export any built-in model to Wavefront `.obj` (+ `.mtl` and `skin.png` where applicable) via **Export Model (.obj)** in the Customizer or `frogger.exe --export-models`, edit it in free PS1-friendly tools like **Blender** or **Blockbench**, and drop your PNG skin, `.obj` mesh, or native `.mof`/`.xmr` into `mods/frogs/` to play locally or over Network Race.
 
 ### Quality of Life, Saves & Toggleable Restored Mode
-- **Native PS1 Disc Audio & FMV Playback** – Streams all original PlayStation 1 XA-ADPCM music tracks (`L_TUNES1..5.STR`) and MDEC v2 `.STR` FMV cutscenes (`HASLOGO.STR`, `INTRO.STR`, `OUTRO.STR`, `CREDITS.STR`) directly from your `.bin` disc image with zero external WAV or video files required. Toggle **Skip FMV** in **Options -> Gameplay & Saves** (or in RecompLauncher) to watch or skip cutscenes.
+- **Native PS1 & PC Disc Audio & FMV Playback** – Streams all original PlayStation 1 XA-ADPCM music tracks (`L_TUNES1..5.STR`) and MDEC v2 `.STR` FMVs directly from PS1 `.bin` discs, or Red Book CD-DA audio tracks (via companion `.cue`) and native Escape 130 `.RPL` FMVs (`VIDEO/HASLOGO.RPL`, `INTRO.RPL`, `OUTRO.RPL`, `CREDITS.RPL`) directly from 1997 Windows PC retail discs with zero external WAV or video files required. Toggle **Skip FMV** in **Options -> Gameplay & Saves** (or in RecompLauncher) to watch or skip cutscenes.
 - **Atomic Crash-Safe Saves (`saves/frogger.sav`)** – Auto-saves atomically on every level completion, zone/level unlock, and high score, plus a best-effort emergency save in the Win32 crash handler (with full RecompLauncher Cloud Saves, 240p ReShade Looks, and Big Picture fullscreen support).
 - **Japanese PS1 Options & Multi-Language Support** – Configurable starting lives (`3 / 5 / 7`), difficulty (`Easy` with no timeout deaths / `Normal` / `Hard`), and native PS1 `language` (`0` = English, `1` = Italian, `2` = German, `3` = French, `4` = Spanish in Gameplay Options / `frogger.ini`).
 - **Vanilla Default + Toggleable Restored Content** – Ships in **Vanilla (`content_mode = 0`, `language = 0` English)** by default. Toggle **Restored Mode** (`F9` or Gameplay Options) to unlock Single-Player Arcade conversions of multiplayer arenas underneath Jungle, the Caves firefly light fix, and unused completion music.
@@ -80,12 +80,12 @@ High-FPS Interpolation • True 16:9 Widescreen • 1981 Arcade Mode • 4-Playe
 
 ## Getting Started (Legal Disc Setup)
 
-1. **Obtain your own legally owned copy of *Frogger* (1997) for PlayStation 1** – supports **USA (`SLUS_005.06`)**, **PAL EUR (`SLES_007.04`)**, and **JPN (`SLPS_013.99`)** retail Mode2/2352 `.bin` / `.cue` disc images (auto-detects the PSX executable and extracts the live `MWI` table at boot while keeping `logic_hz` user-configured).
-2. Place `Frogger (USA).bin` anywhere on your PC (or at the default path `resources/discs/Frogger (USA)/Frogger (USA).bin`).
+1. **Obtain your own legally owned copy of *Frogger* (1997)** – supports **PlayStation 1** retail Mode2/2352 `.bin` / `.cue` disc images (**USA `SLUS_005.06`**, **PAL EUR `SLES_007.04`**, and **JPN `SLPS_013.99`**) **OR** **Windows 95 PC** retail `.bin` / `.cue` / `.iso` disc images (`Frogger.bin` / `FROGGER.bin` containing `FROGGER/FROGPSX.MWD` + `FROGGER/FROGGER.EXE`, including PC Retail v3.0e).
+2. Place your disc image anywhere on your PC (or at the default path `resources/discs/Frogger (USA)/Frogger (USA).bin`).
 3. Launch **`frogger.exe`**:
-   - If the disc is not at the default path, a **Windows File Picker** will open automatically so you can select your `.bin` image.
-   - The recomp verifies the ISO9660 `PLAYSTATION` header and `FROGPSX.MWD` archive, saves the path to `frogger.ini`, and boots straight into the game.
-4. *(Optional)* To display authentic 1997 PC keyboard/controller icons in the Controls menu, point `pc_disc_image` in `frogger.ini` (or `--pc-disc <path>`) to your legally owned 1997 Windows CD image (`Frogger.bin`).
+   - If the disc is not at the default path, a **Windows File Picker** will open automatically so you can select your PS1 `.bin` or PC `.bin`/`.iso` image.
+   - The recomp verifies the ISO9660 PS1 (`PLAYSTATION` + `FROGPSX.MWD`) or PC (`FROGGER/FROGPSX.MWD` + `FROGGER/FROGGER.EXE`) retail disc structure, saves the path to `frogger.ini`, and boots straight into the game.
+4. The Controls Configuration menu always displays the authentic 1997 PC `OPT_VRAM.VLO` 3D Keyboard, Gamepad, None (`X`), and `1UP`–`4UP` icons on both PS1 and PC disc setups.
 
 ---
 
@@ -144,8 +144,10 @@ cmake --build build --target frogger -j 4
 
 | Flag | Description |
 | :--- | :--- |
-| `--disc <path.bin>` | Override PS1 disc image path without modifying `frogger.ini` |
-| `--pc-disc <path.bin>` | Override optional 1997 PC disc image path for Controls menu icons |
+| `--disc <path>` | Override PS1 (`.bin`) or PC (`.bin`/`.iso`) disc image path without modifying `frogger.ini` |
+| `--pc-disc <path.bin>` | Optional 1997 PC disc image path (enables in-game PS1 / PC visual style toggle when paired with a PS1 disc) |
+| `--visual-style <ps1\|pc>` | Select PS1 or PC (Win95) disc visual style when both `disc_image` and `pc_disc_image` are present (`visual_style = 0\|1` in `frogger.ini`, or toggle in **Options -> Video -> Graphics FX**) |
+| `--pc-color <32\|16>` | Select 32-bit True Color (default) or 16-bit Retro PS1-VRAM quantization for PC disc textures (`pc_true_color = 1\|0` in `frogger.ini`, live-toggleable in **Options -> Video -> Graphics FX**) |
 | `--vanilla` / `--restored` | Boot in strict Vanilla or Restored content mode |
 | `--widescreen` / `--classic-43` | Force `16:9` Hor+ or `4:3` aspect ratio |
 | `--render-fps <0\|30\|60\|120\|144>` | Override render framerate (`0` = native monitor refresh) |

@@ -2253,9 +2253,14 @@ MR_VOID	LinkEntities(MR_VOID)
 			else
 				{
 				MR_ASSERT(entity_book->eb_flags & ENTITY_BOOK_IMMORTAL);
+#ifdef FROGGER_WIN32_PORT
+				if (entity->en_live_entity && entity->en_live_entity->le_lwtrans)
+					EntityLinkToMapGroup(entity, (MR_VEC*)entity->en_live_entity->le_lwtrans->t);
+#else
 				MR_ASSERT(entity->en_live_entity);
 
 				EntityLinkToMapGroup(entity, (MR_VEC*)entity->en_live_entity->le_lwtrans->t);
+#endif
 				}
 			}
 		entity_pptr++;

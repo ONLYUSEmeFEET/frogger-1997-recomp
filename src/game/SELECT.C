@@ -1275,6 +1275,29 @@ MR_VOID	SelectLevelStartup(MR_VOID)
 	// Allocate room for the MOFs (number active in world, + 1 to create the active level MOF)
 	Sel_mof_bank = level_mof_ptr = MRAllocMem(sizeof(SEL_LEVEL_MOF) * (level_count+1), "LEVELMOFS");
 
+#ifdef FROGGER_WIN32_PORT
+	/* On PC discs, LS_ALL.VLO contains all world stack textures (im_org_col..im_vol_col)
+	 * and must be depacked & uploaded before SelectCreateMOF() reads tex_ptr->te_h / UVs. */
+	{
+		extern int FroggerWin32_IsPcDisc(void);
+		if (FroggerWin32_IsPcDisc()) {
+			MR_RESINFO* ls_ri = &MRResource_base.rb_resource_info[RES_LS_ORG_VLO];
+			MR_BOOL was_loaded = (ls_ri->ri_address != NULL);
+			if (!was_loaded)
+				MRLoadResource(RES_LS_ORG_VLO);
+			if (ls_ri->ri_flags & MR_RES_TYPE_DEPACK_MANUAL) {
+				MRAllocPackedResource(RES_LS_ORG_VLO);
+				MRProcessVLO(RES_LS_ORG_VLO, MR_GET_RESOURCE_ADDR(RES_LS_ORG_VLO));
+				MRFreePackedResource(RES_LS_ORG_VLO);
+			} else {
+				MRProcessResource(RES_LS_ORG_VLO);
+			}
+			if (!was_loaded)
+				MRUnloadResource(RES_LS_ORG_VLO);
+		}
+	}
+#endif
+
 	// Now create all the required level mofs
 	level_ptr = Sel_level_ptr;
 	while (level_ptr->li_library_id != -1)
@@ -1469,6 +1492,18 @@ MR_VOID	SelectLevelStartup(MR_VOID)
 MR_VOID	SelectLevelShutdown(MR_VOID)
 {
 	SEL_LEVEL_INFO*	level_ptr;
+
+#ifdef FROGGER_WIN32_PORT
+	{
+		extern int FroggerWin32_IsPcDisc(void);
+		extern void MRFreePcVramForResource(MR_ULONG res_id);
+		if (FroggerWin32_IsPcDisc()) {
+			for (int wi = 0; wi < 10; wi++) {
+				if (Sel_vlo_res_id[wi] > 0) MRFreePcVramForResource((MR_ULONG)Sel_vlo_res_id[wi]);
+			}
+		}
+	}
+#endif
 
 #ifdef	PSX_ENABLE_XA
 #ifdef  PSX
@@ -2314,9 +2349,20 @@ MR_VOID	SelectUpdate_MODE_SELECTING(MR_VOID)
 					{
 					level_ptr = Sel_work_level_ptr;
 					MRSNDPlaySound(SFX_GEN_FROG_HOP, NULL, 0, 0);
+#ifdef FROGGER_WIN32_PORT
+					{
+						extern int FroggerWin32_IsPcDisc(void);
+						if (!FroggerWin32_IsPcDisc()) {
+							MRAllocPackedResource(Sel_vlo_res_id[level_ptr->li_world_id]);
+							MRProcessVLO(Sel_vlo_res_id[level_ptr->li_world_id], MR_GET_RESOURCE_ADDR(Sel_vlo_res_id[level_ptr->li_world_id]));
+							MRFreePackedResource(Sel_vlo_res_id[level_ptr->li_world_id]);
+						}
+					}
+#else
 					MRAllocPackedResource(Sel_vlo_res_id[level_ptr->li_world_id]);
 					MRProcessVLO(Sel_vlo_res_id[level_ptr->li_world_id], MR_GET_RESOURCE_ADDR(Sel_vlo_res_id[level_ptr->li_world_id]));
 					MRFreePackedResource(Sel_vlo_res_id[level_ptr->li_world_id]);
+#endif
 					Sel_game_mode = SEL_GAME_MODE_SHOW_LEVEL_INFO;
 					SelectEnableSpinMOF(level_ptr);
 					MRChangeSprite(Sel_level_title, level_ptr->li_level_name_texture);
@@ -2386,12 +2432,23 @@ MR_VOID	SelectUpdate_MODE_SELECTING(MR_VOID)
 				// Yes ... play sound
 				MRSNDPlaySound(SFX_GEN_FROG_HOP,NULL,0,0);
 
+#ifdef FROGGER_WIN32_PORT
+				{
+					extern int FroggerWin32_IsPcDisc(void);
+					if (!FroggerWin32_IsPcDisc()) {
+						MRAllocPackedResource(Sel_vlo_res_id[level_ptr->li_world_id]);
+						MRProcessVLO(Sel_vlo_res_id[level_ptr->li_world_id],MR_GET_RESOURCE_ADDR(Sel_vlo_res_id[level_ptr->li_world_id]));
+						MRFreePackedResource(Sel_vlo_res_id[level_ptr->li_world_id]);
+					}
+				}
+#else
 				// Unpack "world" VLO
 				MRAllocPackedResource(Sel_vlo_res_id[level_ptr->li_world_id]);
 				// Download "world" VLO
 				MRProcessVLO(Sel_vlo_res_id[level_ptr->li_world_id],MR_GET_RESOURCE_ADDR(Sel_vlo_res_id[level_ptr->li_world_id]));	
 				// Free space used by packed "world" VLO
 				MRFreePackedResource(Sel_vlo_res_id[level_ptr->li_world_id]);
+#endif
 
 				// DMA: We have selected a fully extended selectable level.. do something here maybe?
 				Sel_game_mode = SEL_GAME_MODE_SHOW_LEVEL_INFO;

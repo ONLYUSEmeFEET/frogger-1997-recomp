@@ -62,6 +62,8 @@
         "Graphics/bloom": "0",
         "Graphics/soft_shadows": "0",
         "Graphics/hd_textures": "0",
+        "Graphics/visual_style": "0",
+        "Graphics/pc_true_color": "1",
         "Audio/music_volume": "3",
         "Audio/sfx_volume": "5",
         "Gameplay/logic_hz": "30",
@@ -176,6 +178,16 @@
         { "label": "Enhanced HD (All On)", "set": { "Graphics/msaa_samples": "4", "Graphics/water_reflections": "1", "Graphics/dynamic_lights": "1", "Graphics/bloom": "1", "Graphics/soft_shadows": "1" } }
       ],
       "defaults": { "Graphics/msaa_samples": "0", "Graphics/water_reflections": "0", "Graphics/dynamic_lights": "0", "Graphics/bloom": "0", "Graphics/soft_shadows": "0" }
+    },
+    {
+      "id": "pc_true_color",
+      "label": "PC Disc Color Depth",
+      "help": "When running from a 1997 Windows PC disc, chooses between native 32-bit True Color textures and classic 16-bit Retro PS1-VRAM quantization.",
+      "choices": [
+        { "label": "32-Bit True Color", "set": { "Graphics/pc_true_color": "1" } },
+        { "label": "16-Bit Retro", "set": { "Graphics/pc_true_color": "0" } }
+      ],
+      "defaults": { "Graphics/pc_true_color": "1" }
     },
     {
       "id": "skip_fmv",

@@ -921,6 +921,10 @@ MR_VOID	GameEnd(MR_BOOL play_loading_sfx)
 		extern int FroggerArcade_IsActive(void);
 		MR_ULONG wad_id = FroggerArcade_IsActive() ? RES_THEME_ORG_WAD : Map_book->mb_model_wad_res_id;
 		MRUnloadResource(wad_id);
+		{
+			extern void MapFreePcThemeVram(void);
+			MapFreePcThemeVram();
+		}
 	}
 #else
 	MRUnloadResource(Map_book->mb_model_wad_res_id);

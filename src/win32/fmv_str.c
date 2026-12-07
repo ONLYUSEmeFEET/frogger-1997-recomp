@@ -846,19 +846,562 @@ static int pump_fmv_input(int* out_quit_app) {
 }
 
 /* ============================================================================
+ * 1997 PC ARMovie / Escape 130 (.RPL) Movie Decoder (Video 130 + 16-bit PCM)
+ * ============================================================================ */
+static int rpl_read_sector(FILE* f, int sec_sz, int data_off, uint32_t lba, uint8_t out2048[2048]) {
+    if (seek64(f, (uint64_t)lba * (uint64_t)sec_sz + (uint64_t)data_off) != 0) return 0;
+    return fread(out2048, 1, 2048, f) == 2048;
+}
+
+static int rpl_read_bytes(FILE* f, int sec_sz, int data_off, uint32_t file_lba, uint32_t file_size,
+                          uint32_t offset, uint8_t* dst, uint32_t len) {
+    if (offset > file_size || len > file_size - offset) return 0;
+    uint32_t rem = len;
+    uint32_t cur = offset;
+    uint8_t sec[2048];
+    while (rem > 0) {
+        uint32_t s_idx  = cur / 2048u;
+        uint32_t in_sec = cur % 2048u;
+        uint32_t take   = 2048u - in_sec;
+        if (take > rem) take = rem;
+        if (!rpl_read_sector(f, sec_sz, data_off, file_lba + s_idx, sec)) return 0;
+        memcpy(dst, sec + in_sec, take);
+        dst += take;
+        cur += take;
+        rem -= take;
+    }
+    return 1;
+}
+
+static int rpl_find_iso_entry(FILE* f, int sec_sz, int data_off, uint32_t dir_lba, uint32_t dir_size,
+                              const char* target, uint32_t* out_lba, uint32_t* out_size, int* out_is_dir) {
+    uint32_t nsec = (dir_size + 2047u) / 2048u;
+    if (nsec > 32u) nsec = 32u;
+    uint8_t sec[2048];
+    for (uint32_t s = 0; s < nsec; s++) {
+        if (!rpl_read_sector(f, sec_sz, data_off, dir_lba + s, sec)) break;
+        size_t pos = 0;
+        while (pos + 33u <= 2048u) {
+            uint8_t rlen = sec[pos];
+            if (rlen == 0 || pos + rlen > 2048u) break;
+            uint8_t nlen = sec[pos + 32];
+            if (pos + 33u + nlen <= 2048u) {
+                const char* nm = (const char*)(sec + pos + 33);
+                if (ieq_iso_name(nm, nlen, target)) {
+                    if (out_lba)    *out_lba    = u32le(sec + pos + 2);
+                    if (out_size)   *out_size   = u32le(sec + pos + 10);
+                    if (out_is_dir) *out_is_dir = (sec[pos + 25] & 2) ? 1 : 0;
+                    return 1;
+                }
+            }
+            pos += rlen;
+        }
+    }
+    return 0;
+}
+
+static int locate_pc_rpl_file(FILE* f, const char* str_filename, uint32_t* out_lba, uint32_t* out_size,
+                              int* out_sec_sz, int* out_data_off) {
+    extern void FroggerWin32_GetDiscSectorLayout(int* sec_sz, int* data_off);
+    int sec_sz = 2352, data_off = 24;
+    FroggerWin32_GetDiscSectorLayout(&sec_sz, &data_off);
+
+    char rpl_name[64];
+    strncpy(rpl_name, str_filename, sizeof(rpl_name) - 1);
+    rpl_name[sizeof(rpl_name) - 1] = '\0';
+    char* dot = strrchr(rpl_name, '.');
+    if (dot && (size_t)(dot - rpl_name) + 5u < sizeof(rpl_name)) {
+        strcpy(dot, ".RPL");
+    }
+
+    uint8_t pvd[2048];
+    if (!rpl_read_sector(f, sec_sz, data_off, 16, pvd) || memcmp(pvd, "\x01""CD001", 6) != 0)
+        return 0;
+    uint32_t root_lba  = u32le(pvd + 156 + 2);
+    uint32_t root_size = u32le(pvd + 156 + 10);
+    uint32_t vid_lba = 0, vid_size = 0;
+    int is_dir = 0;
+    if (!rpl_find_iso_entry(f, sec_sz, data_off, root_lba, root_size, "VIDEO", &vid_lba, &vid_size, &is_dir) || !is_dir)
+        return 0;
+    if (!rpl_find_iso_entry(f, sec_sz, data_off, vid_lba, vid_size, rpl_name, out_lba, out_size, &is_dir) || is_dir)
+        return 0;
+
+    if (out_sec_sz)   *out_sec_sz   = sec_sz;
+    if (out_data_off) *out_data_off = data_off;
+    return 1;
+}
+
+typedef struct {
+    const uint8_t* buf;
+    uint32_t       bitpos;
+    uint32_t       maxbits;
+} EscBitReader;
+
+static uint32_t esc_gb(EscBitReader* br, int n) {
+    uint32_t val = 0;
+    for (int i = 0; i < n; i++) {
+        if (br->bitpos >= br->maxbits) return 0;
+        uint32_t b = (br->buf[br->bitpos >> 3] >> (br->bitpos & 7u)) & 1u;
+        val |= (b << i);
+        br->bitpos++;
+    }
+    return val;
+}
+
+static int8_t s_esc130_sign[64][4];
+static int    s_esc130_inited = 0;
+
+static void esc130_init_tables(void) {
+    if (s_esc130_inited) return;
+    s_esc130_inited = 1;
+    static const int8_t k_vals[3] = { 0, 1, -1 };
+    int idx = 0;
+    for (int a = 0; a < 3 && idx < 64; a++) {
+        for (int b = 0; b < 3 && idx < 64; b++) {
+            for (int c = 0; c < 3 && idx < 64; c++) {
+                for (int d = 0; d < 3 && idx < 64; d++) {
+                    int8_t s0 = k_vals[a], s1 = k_vals[b], s2 = k_vals[c], s3 = k_vals[d];
+                    int has_pos = (s0 > 0 || s1 > 0 || s2 > 0 || s3 > 0);
+                    int has_neg = (s0 < 0 || s1 < 0 || s2 < 0 || s3 < 0);
+                    if (has_pos && has_neg) {
+                        s_esc130_sign[idx][0] = s0;
+                        s_esc130_sign[idx][1] = s1;
+                        s_esc130_sign[idx][2] = s2;
+                        s_esc130_sign[idx][3] = s3;
+                        idx++;
+                    }
+                }
+            }
+        }
+    }
+    for (int m = 1; m < 15 && idx < 64; m++) {
+        s_esc130_sign[idx][0] = (int8_t)((m >> 0) & 1);
+        s_esc130_sign[idx][1] = (int8_t)((m >> 1) & 1);
+        s_esc130_sign[idx][2] = (int8_t)((m >> 2) & 1);
+        s_esc130_sign[idx][3] = (int8_t)((m >> 3) & 1);
+        idx++;
+    }
+}
+
+static uint8_t esc_clamp_u8(int v) {
+    if (v < 0) return 0;
+    if (v > 255) return 255;
+    return (uint8_t)v;
+}
+
+static void esc130_decode_frame(const uint8_t* data, uint32_t size, int w, int h,
+                                uint8_t* y_plane, uint8_t* cb_plane, uint8_t* cr_plane,
+                                uint8_t* out_rgb) {
+    static const int8_t  k_luma_adj[8]   = { -4, -3, -2, -1, 1, 2, 3, 4 };
+    static const uint8_t k_off_tbl[4]    = { 2, 4, 10, 20 };
+    static const int8_t  k_cb_adj[8]     = {  1,  1,  0, -1, -1, -1,  0,  1 };
+    static const int8_t  k_cr_adj[8]     = {  0,  1,  1,  1,  0, -1, -1, -1 };
+
+    esc130_init_tables();
+    if (size <= 16u) return;
+
+    EscBitReader br;
+    br.buf     = data;
+    br.bitpos  = 16u * 8u;
+    br.maxbits = size * 8u;
+
+    int bw = w / 2;
+    int bh = h / 2;
+    int cur_y = 0, cur_cb = 16, cur_cr = 16;
+    int skip = -1;
+
+    for (int by = 0; by < bh; by++) {
+        for (int bx = 0; bx < bw; bx++) {
+            if (skip == -1) {
+                if (esc_gb(&br, 1) == 1u) {
+                    skip = 0;
+                } else {
+                    uint32_t v = esc_gb(&br, 3);
+                    if (v != 0u) {
+                        skip = (int)v;
+                    } else {
+                        v = esc_gb(&br, 8);
+                        if (v != 0u) skip = (int)v + 7;
+                        else         skip = (int)esc_gb(&br, 15) + 262;
+                    }
+                }
+            }
+
+            int y00 = (by * 2) * w + (bx * 2);
+            int y01 = y00 + 1;
+            int y10 = y00 + w;
+            int y11 = y10 + 1;
+            int ci  = by * bw + bx;
+
+            if (skip > 0) {
+                skip--;
+                cur_y  = y_plane[y00];
+                cur_cb = cb_plane[ci];
+                cur_cr = cr_plane[ci];
+            } else {
+                skip = -1;
+                int py[4];
+                if (esc_gb(&br, 1) == 1u) {
+                    uint32_t pat = esc_gb(&br, 6);
+                    uint32_t d   = esc_gb(&br, 2);
+                    int base_y   = (int)esc_gb(&br, 5) * 2;
+                    int off      = (int)k_off_tbl[d & 3u];
+                    for (int k = 0; k < 4; k++) {
+                        int v = base_y + (int)s_esc130_sign[pat & 63u][k] * off;
+                        if (v < 0) v = 0;
+                        if (v > 63) v = 63;
+                        py[k] = v;
+                    }
+                    cur_y = base_y;
+                } else {
+                    if (esc_gb(&br, 1) == 1u) {
+                        if (esc_gb(&br, 1) == 0u) {
+                            cur_y += (int)k_luma_adj[esc_gb(&br, 3) & 7u];
+                        } else {
+                            cur_y = (int)esc_gb(&br, 6);
+                        }
+                        if (cur_y < 0) cur_y = 0;
+                        if (cur_y > 63) cur_y = 63;
+                    }
+                    py[0] = py[1] = py[2] = py[3] = cur_y;
+                }
+
+                if (esc_gb(&br, 1) == 1u) {
+                    if (esc_gb(&br, 1) == 0u) {
+                        uint32_t ca = esc_gb(&br, 3) & 7u;
+                        cur_cb += (int)k_cb_adj[ca];
+                        cur_cr += (int)k_cr_adj[ca];
+                    } else {
+                        cur_cb = (int)esc_gb(&br, 5);
+                        cur_cr = (int)esc_gb(&br, 5);
+                    }
+                    if (cur_cb < 0) cur_cb = 0;
+                    if (cur_cb > 31) cur_cb = 31;
+                    if (cur_cr < 0) cur_cr = 0;
+                    if (cur_cr > 31) cur_cr = 31;
+                }
+
+                y_plane[y00] = (uint8_t)py[0];
+                y_plane[y01] = (uint8_t)py[1];
+                y_plane[y10] = (uint8_t)py[2];
+                y_plane[y11] = (uint8_t)py[3];
+                cb_plane[ci] = (uint8_t)cur_cb;
+                cr_plane[ci] = (uint8_t)cur_cr;
+            }
+
+            /* Convert 2x2 YCbCr block to RGB24 */
+            int cb = ((int)cb_plane[ci] - 16) * 8;
+            int cr = ((int)cr_plane[ci] - 16) * 8;
+            int dr = (359 * cr) >> 8;
+            int dg = (-88 * cb - 183 * cr) >> 8;
+            int db = (454 * cb) >> 8;
+
+            int y_idx[4] = { y00, y01, y10, y11 };
+            for (int k = 0; k < 4; k++) {
+                int yy = (int)y_plane[y_idx[k]] * 4;
+                uint8_t* dst = out_rgb + (size_t)y_idx[k] * 3u;
+                dst[0] = esc_clamp_u8(yy + dr);
+                dst[1] = esc_clamp_u8(yy + dg);
+                dst[2] = esc_clamp_u8(yy + db);
+            }
+        }
+    }
+}
+
+typedef struct {
+    uint32_t offset;
+    uint32_t video_size;
+    uint32_t audio_size;
+} RplChunkEntry;
+
+typedef struct {
+    int            width;
+    int            height;
+    double         fps;
+    int            audio_rate;
+    int            audio_ch;
+    int            audio_bits;
+    int            num_chunks;
+    RplChunkEntry* chunks;
+} RplMovieInfo;
+
+static int parse_rpl_movie(FILE* f, int sec_sz, int data_off, uint32_t lba, uint32_t size, RplMovieInfo* out) {
+    memset(out, 0, sizeof(*out));
+    uint8_t hdr[1024];
+    if (!rpl_read_bytes(f, sec_sz, data_off, lba, size, 0, hdr, sizeof(hdr))) return 0;
+    hdr[sizeof(hdr) - 1] = '\0';
+    if (strncmp((const char*)hdr, "ARMovie", 7) != 0) return 0;
+
+    /* Split header into lines (0..20) */
+    char* lines[24];
+    int nlines = 0;
+    char* p = (char*)hdr;
+    while (nlines < 24 && *p) {
+        lines[nlines++] = p;
+        char* nl = strchr(p, '\n');
+        if (!nl) break;
+        *nl = '\0';
+        if (nl > p && nl[-1] == '\r') nl[-1] = '\0';
+        p = nl + 1;
+    }
+    if (nlines < 18) return 0;
+
+    int vfmt = atoi(lines[4]);
+    out->width      = atoi(lines[5]);
+    out->height     = atoi(lines[6]);
+    out->fps        = atof(lines[8]);
+    out->audio_rate = atoi(lines[10]);
+    out->audio_ch   = atoi(lines[11]);
+    out->audio_bits = atoi(lines[12]);
+    out->num_chunks = atoi(lines[14]);
+    uint32_t cat_off = (uint32_t)strtoul(lines[17], NULL, 10);
+
+    if (vfmt != 130 || out->width <= 0 || out->height <= 0 || out->width > 640 || out->height > 480) return 0;
+    if (out->fps < 1.0 || out->fps > 60.0) out->fps = 25.0;
+    if (out->num_chunks <= 0 || out->num_chunks > 20000 || cat_off >= size) return 0;
+
+    uint32_t cat_len = size - cat_off;
+    if (cat_len > 512u * 1024u) cat_len = 512u * 1024u;
+    char* cat_buf = (char*)malloc(cat_len + 1u);
+    if (!cat_buf) return 0;
+    if (!rpl_read_bytes(f, sec_sz, data_off, lba, size, cat_off, (uint8_t*)cat_buf, cat_len)) {
+        free(cat_buf);
+        return 0;
+    }
+    cat_buf[cat_len] = '\0';
+
+    out->chunks = (RplChunkEntry*)calloc((size_t)out->num_chunks, sizeof(RplChunkEntry));
+    if (!out->chunks) { free(cat_buf); return 0; }
+
+    int parsed = 0;
+    char* cp = cat_buf;
+    while (parsed < out->num_chunks && *cp) {
+        while (*cp == '\r' || *cp == '\n' || *cp == ' ' || *cp == '\t') cp++;
+        if (!*cp) break;
+        unsigned long coff = 0, cvsz = 0, casz = 0;
+        if (sscanf(cp, "%lu,%lu;%lu", &coff, &cvsz, &casz) == 3 ||
+            sscanf(cp, "%lu , %lu ; %lu", &coff, &cvsz, &casz) == 3) {
+            out->chunks[parsed].offset     = (uint32_t)coff;
+            out->chunks[parsed].video_size = (uint32_t)cvsz;
+            out->chunks[parsed].audio_size = (uint32_t)casz;
+            parsed++;
+        }
+        char* nl = strchr(cp, '\n');
+        if (!nl) break;
+        cp = nl + 1;
+    }
+    free(cat_buf);
+    out->num_chunks = parsed;
+    return parsed > 0;
+}
+
+static int play_pc_rpl_stream(FILE* f, const char* filename, int max_frames) {
+    uint32_t lba = 0, file_size = 0;
+    int sec_sz = 2352, data_off = 24;
+    if (!locate_pc_rpl_file(f, filename, &lba, &file_size, &sec_sz, &data_off) || file_size == 0) {
+        fprintf(stderr, "[FroggerFMV] PC RPL stream for '%s' not found on disc.\n", filename);
+        return 0;
+    }
+
+    RplMovieInfo info;
+    if (!parse_rpl_movie(f, sec_sz, data_off, lba, file_size, &info)) {
+        fprintf(stderr, "[FroggerFMV] Failed to parse PC RPL header for '%s'.\n", filename);
+        return 0;
+    }
+
+    int total_frames = info.num_chunks;
+    if (max_frames > 0 && total_frames > max_frames) total_frames = max_frames;
+
+    printf("[FroggerFMV] Playing PC Escape 130 %s (%dx%d @ %.1f fps, %d frames, %d Hz %dch)\n",
+           filename, info.width, info.height, info.fps, total_frames, info.audio_rate, info.audio_ch);
+    fflush(stdout);
+
+    FroggerXA_Stop();
+
+    /* Pre-demux linear PCM audio across all chunks into OpenAL (Eidos Escape 2.0 16-bit RPL
+     * audio is signed 16-bit little-endian PCM despite the header's "(LINEAR UNSIGNED)" label). */
+    ALuint al_buf = 0, al_src = 0;
+    int audio_active = 0;
+    if (info.audio_rate > 0 && info.audio_ch > 0 && alcGetCurrentContext() != NULL) {
+        uint64_t total_ab64 = 0;
+        for (int i = 0; i < total_frames; i++) {
+            uint64_t aoff64 = (uint64_t)info.chunks[i].offset + (uint64_t)info.chunks[i].video_size;
+            uint64_t asz64  = (uint64_t)info.chunks[i].audio_size;
+            if (aoff64 <= (uint64_t)file_size && asz64 <= (uint64_t)file_size - aoff64) {
+                total_ab64 += asz64;
+            }
+        }
+        if (total_ab64 > 0 && total_ab64 <= 64ULL * 1024ULL * 1024ULL) {
+            size_t total_ab = (size_t)total_ab64;
+            uint8_t* abuf = (uint8_t*)malloc(total_ab);
+            if (abuf) {
+                size_t aw = 0;
+                for (int i = 0; i < total_frames; i++) {
+                    uint32_t asz = info.chunks[i].audio_size;
+                    if (asz == 0 || asz > total_ab - aw) continue;
+                    uint64_t aoff64 = (uint64_t)info.chunks[i].offset + (uint64_t)info.chunks[i].video_size;
+                    if (aoff64 > (uint64_t)file_size || (uint64_t)asz > (uint64_t)file_size - aoff64) continue;
+                    if (rpl_read_bytes(f, sec_sz, data_off, lba, file_size, (uint32_t)aoff64, abuf + aw, asz)) {
+                        aw += asz;
+                    }
+                }
+                if (aw > 0) {
+                    size_t frame_align = (size_t)info.audio_ch * ((info.audio_bits == 16) ? 2u : 1u);
+                    if (frame_align > 0) aw -= (aw % frame_align);
+                }
+                if (aw > 0) {
+                    alGenBuffers(1, &al_buf);
+                    alGenSources(1, &al_src);
+                    ALenum fmt = (info.audio_bits == 16)
+                        ? ((info.audio_ch == 2) ? AL_FORMAT_STEREO16 : AL_FORMAT_MONO16)
+                        : ((info.audio_ch == 2) ? AL_FORMAT_STEREO8  : AL_FORMAT_MONO8);
+                    alBufferData(al_buf, fmt, abuf, (ALsizei)aw, info.audio_rate);
+                    alSourcei(al_src, AL_BUFFER, (ALint)al_buf);
+                    alSourcei(al_src, AL_SOURCE_RELATIVE, AL_TRUE);
+                    alSource3f(al_src, AL_POSITION, 0.0f, 0.0f, 0.0f);
+                    float vol = (float)Music_volume / 8.0f;
+                    if (vol < 0.0f) vol = 0.0f;
+                    if (vol > 1.0f) vol = 1.0f;
+                    alSourcef(al_src, AL_GAIN, vol);
+                    audio_active = 1;
+                }
+                free(abuf);
+            }
+        }
+    }
+
+    /* Save OpenGL state */
+    GLint prev_prog = 0, prev_vao = 0, prev_vbo = 0, prev_ebo = 0;
+    GLint prev_tex = 0, prev_active_tex = 0;
+    GLint prev_fbo = 0, prev_read_fbo = 0, prev_vp[4] = { 0 }, prev_unpack = 4;
+    GLboolean prev_scissor = glIsEnabled(GL_SCISSOR_TEST);
+    GLboolean prev_depth   = glIsEnabled(GL_DEPTH_TEST);
+    GLboolean prev_cull    = glIsEnabled(GL_CULL_FACE);
+    GLboolean prev_blend   = glIsEnabled(GL_BLEND);
+    glGetIntegerv(GL_CURRENT_PROGRAM, &prev_prog);
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prev_vao);
+    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prev_vbo);
+    glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &prev_ebo);
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &prev_active_tex);
+    glActiveTexture(GL_TEXTURE0);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex);
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prev_fbo);
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prev_read_fbo);
+    glGetIntegerv(GL_VIEWPORT, prev_vp);
+    glGetIntegerv(GL_UNPACK_ALIGNMENT, &prev_unpack);
+
+    SDL_Window* win = SDL_GL_GetCurrentWindow();
+    FmvGlPresenter glp;
+    int gl_ok = (win != NULL) ? fmv_gl_init(&glp, info.width, info.height) : 0;
+
+    {
+        SDL_Event drain;
+        while (SDL_PollEvent(&drain)) {}
+    }
+
+    size_t npix = (size_t)info.width * (size_t)info.height;
+    uint8_t* y_plane  = (uint8_t*)calloc(1, npix);
+    uint8_t* cb_plane = (uint8_t*)malloc(npix / 4u);
+    uint8_t* cr_plane = (uint8_t*)malloc(npix / 4u);
+    uint8_t* rgb_buf  = (uint8_t*)calloc(1, npix * 3u);
+    uint8_t* vbuf     = (uint8_t*)malloc(256u * 1024u);
+    int skipped = 0, quit_app = 0;
+
+    if (cb_plane) memset(cb_plane, 16, npix / 4u);
+    if (cr_plane) memset(cr_plane, 16, npix / 4u);
+
+    if (gl_ok && y_plane && cb_plane && cr_plane && rgb_buf && vbuf) {
+        if (audio_active) alSourcePlay(al_src);
+
+        uint64_t perf_freq  = SDL_GetPerformanceFrequency();
+        uint64_t start_tick = SDL_GetPerformanceCounter();
+        double frame_sec    = 1.0 / info.fps;
+
+        for (int fi = 0; fi < total_frames && !skipped; fi++) {
+            uint32_t vsz = info.chunks[fi].video_size;
+            if (vsz > 0 && vsz <= 256u * 1024u) {
+                if (rpl_read_bytes(f, sec_sz, data_off, lba, file_size, info.chunks[fi].offset, vbuf, vsz)) {
+                    esc130_decode_frame(vbuf, vsz, info.width, info.height, y_plane, cb_plane, cr_plane, rgb_buf);
+                }
+            }
+            fmv_gl_present(&glp, win, rgb_buf, info.width, info.height);
+
+            double target_sec = (double)(fi + 1) * frame_sec;
+            for (;;) {
+                if (pump_fmv_input(&quit_app)) { skipped = 1; break; }
+                double elapsed = (double)(SDL_GetPerformanceCounter() - start_tick) / (double)perf_freq;
+                if (elapsed >= target_sec) break;
+                double rem_ms = (target_sec - elapsed) * 1000.0;
+                SDL_Delay(rem_ms > 4.0 ? 2 : 1);
+            }
+        }
+    }
+
+    free(vbuf);
+    free(rgb_buf);
+    free(cr_plane);
+    free(cb_plane);
+    free(y_plane);
+    free(info.chunks);
+
+    if (gl_ok) fmv_gl_destroy(&glp);
+
+    if (audio_active) {
+        alSourceStop(al_src);
+        alSourcei(al_src, AL_BUFFER, 0);
+        alDeleteSources(1, &al_src);
+        alDeleteBuffers(1, &al_buf);
+    }
+
+    /* Restore OpenGL state */
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)prev_fbo);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)prev_read_fbo);
+    glViewport(prev_vp[0], prev_vp[1], prev_vp[2], prev_vp[3]);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, prev_unpack);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, (GLuint)prev_tex);
+    glActiveTexture((GLenum)prev_active_tex);
+    glBindVertexArray((GLuint)prev_vao);
+    glBindBuffer(GL_ARRAY_BUFFER, (GLuint)prev_vbo);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, (GLuint)prev_ebo);
+    glUseProgram((GLuint)prev_prog);
+    if (prev_scissor) glEnable(GL_SCISSOR_TEST); else glDisable(GL_SCISSOR_TEST);
+    if (prev_depth)   glEnable(GL_DEPTH_TEST);   else glDisable(GL_DEPTH_TEST);
+    if (prev_cull)    glEnable(GL_CULL_FACE);    else glDisable(GL_CULL_FACE);
+    if (prev_blend)   glEnable(GL_BLEND);        else glDisable(GL_BLEND);
+
+    if (quit_app) {
+        extern void FroggerWin32_RequestCleanExit(void);
+        FroggerWin32_RequestCleanExit();
+    }
+    return 1;
+}
+
+/* ============================================================================
  * Public Playback Entry Point
  * ============================================================================ */
 int FroggerFMV_PlayStream(const char* filename, int expected_w, int expected_h, int max_frames) {
+    extern const char* FroggerWin32_GetActiveDiscPath(void);
+    const char* disc_path = FroggerWin32_GetActiveDiscPath();
     if (!filename || !filename[0]) return 0;
-    if (!g_frogger_cfg.disc_image[0]) return 0;
+    if (!disc_path || !disc_path[0]) return 0;
 
     mdec_init_tables();
 
-    FILE* f = fopen(g_frogger_cfg.disc_image, "rb");
+    FILE* f = fopen(disc_path, "rb");
     if (!f) {
         fprintf(stderr, "[FroggerFMV] Cannot open disc image '%s' for %s\n",
-                g_frogger_cfg.disc_image, filename);
+                disc_path, filename);
         return 0;
+    }
+
+    {
+        extern int FroggerWin32_IsPcDisc(void);
+        if (FroggerWin32_IsPcDisc()) {
+            int ok = play_pc_rpl_stream(f, filename, max_frames);
+            fclose(f);
+            return ok;
+        }
     }
 
     uint32_t lba = 0, sectors = 0;
@@ -1122,14 +1665,52 @@ static int write_rgb24_bmp(const char* path, const uint8_t* rgb, int w, int h) {
 }
 
 int FroggerFMV_DumpFrameBMP(const char* filename, int target_frame, const char* out_bmp_path) {
-    if (!filename || !out_bmp_path || !g_frogger_cfg.disc_image[0]) return 1;
+    extern const char* FroggerWin32_GetActiveDiscPath(void);
+    const char* disc_path = FroggerWin32_GetActiveDiscPath();
+    if (!filename || !out_bmp_path || !disc_path || !disc_path[0]) return 1;
     mdec_init_tables();
 
-    FILE* f = fopen(g_frogger_cfg.disc_image, "rb");
+    FILE* f = fopen(disc_path, "rb");
     if (!f) return 1;
 
     uint32_t lba = 0, sectors = 0;
     if (!locate_iso_file(f, filename, &lba, &sectors)) {
+        uint32_t rpl_lba = 0, rpl_sz = 0;
+        int sec_sz = 2352, data_off = 24;
+        if (locate_pc_rpl_file(f, filename, &rpl_lba, &rpl_sz, &sec_sz, &data_off)) {
+            RplMovieInfo info;
+            if (!parse_rpl_movie(f, sec_sz, data_off, rpl_lba, rpl_sz, &info)) {
+                fclose(f);
+                return 1;
+            }
+            int limit = target_frame;
+            if (limit > info.num_chunks) limit = info.num_chunks;
+            size_t npix = (size_t)info.width * (size_t)info.height;
+            uint8_t* y_plane  = (uint8_t*)calloc(1, npix);
+            uint8_t* cb_plane = (uint8_t*)malloc(npix / 4u);
+            uint8_t* cr_plane = (uint8_t*)malloc(npix / 4u);
+            uint8_t* rgb_buf  = (uint8_t*)calloc(1, npix * 3u);
+            uint8_t* vbuf     = (uint8_t*)malloc(256u * 1024u);
+            int ok = 0;
+            if (cb_plane) memset(cb_plane, 16, npix / 4u);
+            if (cr_plane) memset(cr_plane, 16, npix / 4u);
+            if (y_plane && cb_plane && cr_plane && rgb_buf && vbuf) {
+                for (int fi = 0; fi < limit; fi++) {
+                    uint32_t vsz = info.chunks[fi].video_size;
+                    if (vsz > 0 && vsz <= 256u * 1024u &&
+                        rpl_read_bytes(f, sec_sz, data_off, rpl_lba, rpl_sz, info.chunks[fi].offset, vbuf, vsz)) {
+                        esc130_decode_frame(vbuf, vsz, info.width, info.height, y_plane, cb_plane, cr_plane, rgb_buf);
+                    }
+                }
+                ok = write_rgb24_bmp(out_bmp_path, rgb_buf, info.width, info.height);
+                printf("[FroggerFMV] Dumped PC Escape 130 %s frame %d (%dx%d) -> %s\n",
+                       filename, limit, info.width, info.height, out_bmp_path);
+                fflush(stdout);
+            }
+            free(vbuf); free(rgb_buf); free(cr_plane); free(cb_plane); free(y_plane); free(info.chunks);
+            fclose(f);
+            return ok ? 0 : 1;
+        }
         fclose(f);
         return 1;
     }

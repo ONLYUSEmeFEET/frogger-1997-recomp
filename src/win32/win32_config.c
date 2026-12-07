@@ -44,6 +44,8 @@ void FroggerConfig_SetDefaults(void) {
     g_frogger_cfg.bloom                 = 0;
     g_frogger_cfg.soft_shadows          = 0;
     g_frogger_cfg.hd_textures           = 0;
+    g_frogger_cfg.visual_style          = 0;
+    g_frogger_cfg.pc_true_color         = 1;
 
     g_frogger_cfg.music_volume          = 3;
     g_frogger_cfg.sfx_volume            = 5;
@@ -112,6 +114,8 @@ static void clamp_config_struct(FroggerConfig* cfg) {
     cfg->bloom             = cfg->bloom             ? 1 : 0;
     cfg->soft_shadows      = cfg->soft_shadows      ? 1 : 0;
     cfg->hd_textures       = cfg->hd_textures       ? 1 : 0;
+    cfg->visual_style      = cfg->visual_style      ? 1 : 0;
+    cfg->pc_true_color     = cfg->pc_true_color     ? 1 : 0;
     if (cfg->music_volume < 0) cfg->music_volume = 0;
     if (cfg->music_volume > 8) cfg->music_volume = 8;
     if (cfg->sfx_volume < 0)   cfg->sfx_volume = 0;
@@ -260,6 +264,8 @@ void FroggerConfig_Load(const char* ini_path) {
         else if (strcmp(k, "bloom") == 0)                 g_frogger_cfg.bloom = atoi(v);
         else if (strcmp(k, "soft_shadows") == 0)          g_frogger_cfg.soft_shadows = atoi(v);
         else if (strcmp(k, "hd_textures") == 0)           g_frogger_cfg.hd_textures = atoi(v);
+        else if (strcmp(k, "visual_style") == 0)          g_frogger_cfg.visual_style = atoi(v) ? 1 : 0;
+        else if (strcmp(k, "pc_true_color") == 0)         g_frogger_cfg.pc_true_color = atoi(v) ? 1 : 0;
         else if (strcmp(k, "music_volume") == 0)          g_frogger_cfg.music_volume = atoi(v);
         else if (strcmp(k, "sfx_volume") == 0)            g_frogger_cfg.sfx_volume = atoi(v);
         else if (strcmp(k, "logic_hz") == 0)              g_frogger_cfg.logic_hz = atoi(v);
@@ -312,7 +318,9 @@ void FroggerConfig_SaveFrom(const char* ini_path, const FroggerConfig* src) {
     fprintf(f, "dynamic_lights = %d\n", cfg.dynamic_lights);
     fprintf(f, "bloom = %d\n", cfg.bloom);
     fprintf(f, "soft_shadows = %d\n", cfg.soft_shadows);
-    fprintf(f, "hd_textures = %d\n\n", cfg.hd_textures);
+    fprintf(f, "hd_textures = %d\n", cfg.hd_textures);
+    fprintf(f, "visual_style = %d\n", cfg.visual_style ? 1 : 0);
+    fprintf(f, "pc_true_color = %d\n\n", cfg.pc_true_color ? 1 : 0);
 
     fprintf(f, "[Audio]\n");
     fprintf(f, "music_volume = %d\n", cfg.music_volume);

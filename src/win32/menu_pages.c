@@ -98,6 +98,8 @@ enum {
     VFX_ROW_BLOOM,
     VFX_ROW_SHADOWS,
     VFX_ROW_HD_TEX,
+    VFX_ROW_DISC_STYLE,
+    VFX_ROW_PC_COLOR,
     VFX_ROW_BACK,
     VFX_ROW_COUNT
 };
@@ -362,7 +364,10 @@ static void stop_audio_preview_if_active(void) {
     }
 }
 
+static int s_pending_disc_style = 0;
+
 static void init_video_draft_from_cfg(void) {
+    s_pending_disc_style = FroggerWin32_IsPcDisc() ? 1 : 0;
     int mon_count = PsyX_GetMonitorCount();
     if (mon_count < 1) mon_count = 1;
     s_vid_monitor = g_frogger_cfg.display_monitor;
@@ -966,6 +971,45 @@ static int update_video_page(int is_pause) {
                 if (delta || trig[NAV_CONFIRM]) {
                     g_frogger_cfg.hd_textures = !g_frogger_cfg.hd_textures;
                     FroggerWin32_CommitVideoField(VID_FIELD_HD_TEXTURES);
+                    FroggerWin32_PlayMenuHopSfx();
+                }
+                break;
+            case VFX_ROW_DISC_STYLE:
+                if (delta || trig[NAV_CONFIRM]) {
+                    if (!FroggerWin32_HasBothDiscs()) {
+                        UI_ShowToast("PROVIDE BOTH PS1 & PC DISCS IN FROGGER.INI TO TOGGLE", 2.5);
+                        FroggerWin32_PlayMenuHopSfx();
+                    } else {
+                        int cur_style = FroggerWin32_IsPcDisc() ? 1 : 0;
+                        if (delta) {
+                            s_pending_disc_style = !s_pending_disc_style;
+                            FroggerWin32_PlayMenuHopSfx();
+                            if (s_pending_disc_style != cur_style) {
+                                UI_ShowToast("PRESS ENTER TO SWITCH DISC STYLE & RELAUNCH", 2.5);
+                            }
+                        } else if (trig[NAV_CONFIRM]) {
+                            if (s_pending_disc_style != cur_style) {
+                                FroggerWin32_PlayMenuHopSfx();
+                                FroggerWin32_RequestRelaunchWithStyle(s_pending_disc_style);
+                            } else {
+                                s_pending_disc_style = !s_pending_disc_style;
+                                FroggerWin32_PlayMenuHopSfx();
+                                UI_ShowToast("PRESS ENTER AGAIN TO SWITCH & RELAUNCH", 2.5);
+                            }
+                        }
+                    }
+                }
+                break;
+            case VFX_ROW_PC_COLOR:
+                if (delta || trig[NAV_CONFIRM]) {
+                    if (!FroggerWin32_IsPcDisc()) {
+                        UI_ShowToast("PC COLOR DEPTH APPLIES IN PC (WIN95) DISC MODE", 2.0);
+                    } else {
+                        g_frogger_cfg.pc_true_color = !g_frogger_cfg.pc_true_color;
+                        FroggerWin32_CommitVideoField(VID_FIELD_PC_TRUE_COLOR);
+                        UI_ShowToast(g_frogger_cfg.pc_true_color ?
+                                     "PC TEXTURES: 32-BIT TRUE COLOR" : "PC TEXTURES: 16-BIT RETRO", 1.8);
+                    }
                     FroggerWin32_PlayMenuHopSfx();
                 }
                 break;
@@ -2131,11 +2175,13 @@ static void draw_video_page(void) {
             "SOFT BLOOM GLOW",
             "SOFT CONTACT SHADOWS",
             "HD TEXTURE PACKS (MODS/TEXTURES/)",
+            "DISC VISUAL STYLE (PS1 / PC)",
+            "PC TEXTURE COLOR DEPTH",
             "BACK"
         };
         char val[64];
-        float ry = py + 54.0f;
-        float row_h = 44.0f;
+        float ry = py + 48.0f;
+        float row_h = 35.0f;
         int preset = get_gfx_preset_state();
         for (int i = 0; i < VFX_ROW_COUNT; i++) {
             int sel = (i == s_vid_row);
@@ -2179,6 +2225,32 @@ static void draw_video_page(void) {
                         int cnt = GfxFX_GetLoadedHDTextureCount();
                         if (cnt > 0) snprintf(val, sizeof(val), "< ON (%d LOADED) >", cnt);
                         else snprintf(val, sizeof(val), "< ON (0 FOUND) >");
+                    }
+                    break;
+                case VFX_ROW_DISC_STYLE:
+                    if (!FroggerWin32_HasBothDiscs()) {
+                        vcol = UI_RGBA(130, 175, 170, 195);
+                        snprintf(val, sizeof(val), "%s ONLY (SINGLE DISC)",
+                                 FroggerWin32_IsPcDisc() ? "PC" : "PS1");
+                    } else {
+                        int cur_style = FroggerWin32_IsPcDisc() ? 1 : 0;
+                        if (s_pending_disc_style != cur_style) {
+                            vcol = UI_RGBA(255, 236, 96, 255);
+                            snprintf(val, sizeof(val), "< %s (ENTER TO APPLY) >",
+                                     s_pending_disc_style ? "PC WIN95" : "PS1");
+                        } else {
+                            snprintf(val, sizeof(val), "< %s >",
+                                     s_pending_disc_style ? "PC WIN95" : "PS1");
+                        }
+                    }
+                    break;
+                case VFX_ROW_PC_COLOR:
+                    if (!FroggerWin32_IsPcDisc()) {
+                        vcol = UI_RGBA(130, 175, 170, 195);
+                        snprintf(val, sizeof(val), "N/A (PS1 MODE)");
+                    } else {
+                        snprintf(val, sizeof(val), "< %s >",
+                                 g_frogger_cfg.pc_true_color ? "32-BIT TRUE COLOR" : "16-BIT RETRO");
                     }
                     break;
                 default:

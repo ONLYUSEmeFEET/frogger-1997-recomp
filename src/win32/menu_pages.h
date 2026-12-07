@@ -42,6 +42,7 @@ typedef enum {
     VID_FIELD_BLOOM,
     VID_FIELD_SOFT_SHADOWS,
     VID_FIELD_HD_TEXTURES,
+    VID_FIELD_PC_TRUE_COLOR,
     VID_FIELD_GFX_PRESET
 } VideoCommitField;
 

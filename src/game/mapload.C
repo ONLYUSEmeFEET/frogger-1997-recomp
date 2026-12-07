@@ -116,6 +116,19 @@ MR_LONG		Map_water_height;
 #ifdef FROGGER_WIN32_PORT
 MR_VOID* Win32_custom_map_mem = NULL;
 extern int FroggerWin32_IsRestoredMode(void);
+
+static MR_ULONG s_last_pc_theme_vlo = (MR_ULONG)-1;
+
+void MapFreePcThemeVram(void)
+{
+	extern int FroggerWin32_IsPcDisc(void);
+	extern void MRFreePcVramForResource(MR_ULONG res_id);
+	if (FroggerWin32_IsPcDisc() && s_last_pc_theme_vlo != (MR_ULONG)-1)
+		{
+		MRFreePcVramForResource(s_last_pc_theme_vlo);
+		s_last_pc_theme_vlo = (MR_ULONG)-1;
+		}
+}
 #endif
 
 MR_VOID	InitialiseMap(MR_VOID)
@@ -363,6 +376,13 @@ MR_VOID	InitialiseMap(MR_VOID)
 		MR_ULONG sp_vlo_id = (is_mp_map_in_sp && Theme_library[Game_map_theme].tb_multi_vlo_res_id)
 			? Theme_library[Game_map_theme].tb_multi_vlo_res_id
 			: Theme_library[Game_map_theme].tb_vlo_res_id;
+		{
+			extern int FroggerWin32_IsPcDisc(void);
+			if (FroggerWin32_IsPcDisc()) {
+				MapFreePcThemeVram();
+				s_last_pc_theme_vlo = sp_vlo_id;
+			}
+		}
 		MRLoadResource(sp_vlo_id);
 		MRProcessResource(sp_vlo_id);
 		MRUnloadResource(sp_vlo_id);
@@ -389,6 +409,13 @@ MR_VOID	InitialiseMap(MR_VOID)
 		MR_ULONG mp_vlo_id = Theme_library[Game_map_theme].tb_multi_vlo_res_id
 			? Theme_library[Game_map_theme].tb_multi_vlo_res_id
 			: Theme_library[Game_map_theme].tb_vlo_res_id;
+		{
+			extern int FroggerWin32_IsPcDisc(void);
+			if (FroggerWin32_IsPcDisc()) {
+				MapFreePcThemeVram();
+				s_last_pc_theme_vlo = mp_vlo_id;
+			}
+		}
 		MRLoadResource(mp_vlo_id);
 		MRProcessResource(mp_vlo_id);
 		MRUnloadResource(mp_vlo_id);
@@ -751,22 +778,30 @@ MR_VOID	InitialiseMap(MR_VOID)
 	if ((Game_map_theme == THEME_ORG) && (Game_map != 29))
 		{
 		mof_ptr = MR_GET_RESOURCE_ADDR(RES_ORG_TRUCK_RED_XMR);
-		((MR_PART*)(mof_ptr + 1))->mp_hilites 		= 1;
-		((MR_PART*)(mof_ptr + 1))->mp_hilite_ptr 	= &Map_model_hilites[0];
-		Map_model_hilites[0].mh_target_ptr			= (MR_ULONG*)&((MR_PART*)(mof_ptr + 1))->mp_partcel_ptr->mp_vert_ptr[Map_model_hilites[0].mh_index];
-		((MR_SVEC*)Map_model_hilites[0].mh_target_ptr)->vx += 0x20;
+		if (mof_ptr) {
+			((MR_PART*)(mof_ptr + 1))->mp_hilites 		= 1;
+			((MR_PART*)(mof_ptr + 1))->mp_hilite_ptr 	= &Map_model_hilites[0];
+			Map_model_hilites[0].mh_target_ptr			= (MR_ULONG*)&((MR_PART*)(mof_ptr + 1))->mp_partcel_ptr->mp_vert_ptr[Map_model_hilites[0].mh_index];
+			((MR_SVEC*)Map_model_hilites[0].mh_target_ptr)->vx += 0x20;
+		}
 	
 		mof_ptr = MR_GET_RESOURCE_ADDR(RES_ORG_CAR_BLUE_XMR);
-		((MR_PART*)(mof_ptr + 1))->mp_hilites 		= 1;
-		((MR_PART*)(mof_ptr + 1))->mp_hilite_ptr 	= &Map_model_hilites[0];
+		if (mof_ptr) {
+			((MR_PART*)(mof_ptr + 1))->mp_hilites 		= 1;
+			((MR_PART*)(mof_ptr + 1))->mp_hilite_ptr 	= &Map_model_hilites[0];
+		}
 	
 		mof_ptr = MR_GET_RESOURCE_ADDR(RES_ORG_CAR_PURPLE_XMR);
-		((MR_PART*)(mof_ptr + 1))->mp_hilites 		= 1;
-		((MR_PART*)(mof_ptr + 1))->mp_hilite_ptr 	= &Map_model_hilites[0];
+		if (mof_ptr) {
+			((MR_PART*)(mof_ptr + 1))->mp_hilites 		= 1;
+			((MR_PART*)(mof_ptr + 1))->mp_hilite_ptr 	= &Map_model_hilites[0];
+		}
 	
 		mof_ptr = MR_GET_RESOURCE_ADDR(RES_ORG_LORRY_XMR);
-		((MR_PART*)(mof_ptr + 1))->mp_hilites 		= 1;
-		((MR_PART*)(mof_ptr + 1))->mp_hilite_ptr 	= &Map_model_hilites[0];
+		if (mof_ptr) {
+			((MR_PART*)(mof_ptr + 1))->mp_hilites 		= 1;
+			((MR_PART*)(mof_ptr + 1))->mp_hilite_ptr 	= &Map_model_hilites[0];
+		}
 		}
 	}
 #endif
@@ -792,7 +827,22 @@ MR_VOID	InitialiseMap(MR_VOID)
 #ifdef FROGGER_WIN32_PORT
 static MR_USHORT Win32SafeRemapTex(MR_USHORT raw_id)
 {
+	extern int FroggerWin32_IsPcDisc(void);
+	extern const unsigned short* FroggerWin32_GetPcMapTxl(int map_id, int* out_max_len);
 	MR_USHORT mapped;
+	if (FroggerWin32_IsPcDisc())
+		{
+		int max_len = 0;
+		const unsigned short* pc_txl = FroggerWin32_GetPcMapTxl((int)Game_map, &max_len);
+		if (pc_txl && max_len > 0)
+			{
+			if ((int)raw_id >= max_len) raw_id = 0;
+			mapped = (MR_USHORT)pc_txl[raw_id];
+			if (mapped >= 2048 || !MRTexture_list_ptr || !MRTexture_list_ptr[mapped])
+				mapped = (MR_USHORT)pc_txl[0];
+			return mapped;
+			}
+		}
 	if (Game_map == LEVEL_ISLAND || Game_map == LEVEL_QB)
 		raw_id = (MR_USHORT)(raw_id % 50);
 	else if (Map_book->mb_texture_remap == txl_cavm && raw_id >= 47)
@@ -814,9 +864,20 @@ static MR_USHORT Win32SafeRemapTex(MR_USHORT raw_id)
 		mapped = Map_book->mb_texture_remap[0];
 	return mapped;
 }
+static MR_TEXTURE* Win32GetMapTex(MR_USHORT tex_id)
+{
+	extern int FroggerWin32_IsPcDisc(void);
+	extern const unsigned short* FroggerWin32_GetPcMapTxl(int map_id, int* out_max_len);
+	if (FroggerWin32_IsPcDisc() && FroggerWin32_GetPcMapTxl((int)Game_map, NULL) != NULL &&
+	    MRTexture_list_ptr && tex_id < 2048)
+		return MRTexture_list_ptr[tex_id];
+	return bmp_pointers[tex_id];
+}
 #define MAPLOAD_REMAP_TEX(id) Win32SafeRemapTex(id)
+#define MAPLOAD_GET_TEX(id)   Win32GetMapTex(id)
 #else
 #define MAPLOAD_REMAP_TEX(id) (Map_book->mb_texture_remap[(id)])
+#define MAPLOAD_GET_TEX(id)   (bmp_pointers[(id)])
 #endif
 
 MR_VOID	ResolveMapPolys(MR_VOID)
@@ -895,7 +956,7 @@ MR_VOID	ResolveMapPolys(MR_VOID)
 
 			// Resolve texture index to absolute index
 			map_ft3->mp_tpage_id 	= MAPLOAD_REMAP_TEX(map_ft3->mp_tpage_id);
-			texture 				= bmp_pointers[map_ft3->mp_tpage_id];
+			texture 				= MAPLOAD_GET_TEX(map_ft3->mp_tpage_id);
 			map_ft3->mp_tpage_id 	= texture->te_tpage_id;
 #ifdef PSX
 			map_ft3->mp_clut_id 	= texture->te_clut_id;
@@ -930,7 +991,7 @@ MR_VOID	ResolveMapPolys(MR_VOID)
 
 			// Resolve texture index to absolute index
 			map_ft4->mp_tpage_id 	= MAPLOAD_REMAP_TEX(map_ft4->mp_tpage_id);
-			texture 			 	= bmp_pointers[map_ft4->mp_tpage_id];
+			texture 			 	= MAPLOAD_GET_TEX(map_ft4->mp_tpage_id);
 			map_ft4->mp_tpage_id 	= texture->te_tpage_id;
 #ifdef PSX
 			map_ft4->mp_clut_id		= texture->te_clut_id;
@@ -969,7 +1030,7 @@ MR_VOID	ResolveMapPolys(MR_VOID)
 
 			// Resolve texture index to absolute index
 			map_gt3->mp_tpage_id 	= MAPLOAD_REMAP_TEX(map_gt3->mp_tpage_id);
-			texture 				= bmp_pointers[map_gt3->mp_tpage_id];
+			texture 				= MAPLOAD_GET_TEX(map_gt3->mp_tpage_id);
 			map_gt3->mp_tpage_id 	= texture->te_tpage_id;
 #ifdef PSX
 			map_gt3->mp_clut_id 	= texture->te_clut_id;
@@ -1004,7 +1065,7 @@ MR_VOID	ResolveMapPolys(MR_VOID)
 
 			// Resolve texture index to absolute index
 			map_gt4->mp_tpage_id 	= MAPLOAD_REMAP_TEX(map_gt4->mp_tpage_id);
-			texture 				= bmp_pointers[map_gt4->mp_tpage_id];
+			texture 				= MAPLOAD_GET_TEX(map_gt4->mp_tpage_id);
 			map_gt4->mp_tpage_id 	= texture->te_tpage_id;
 #ifdef PSX
 			map_gt4->mp_clut_id 	= texture->te_clut_id;
@@ -1640,7 +1701,7 @@ MR_VOID	ResolveMapAnimMapPolys(MR_VOID)
 				// Write MR_TEXTURE* back to MAP_ANIM.. we need this if the MAP_ANIM is using UV animation but no texture
 				// animation
 				t						= ((MAP_FT4*)map_uv_info->mu_map_poly)->mp_tpage_id;
-				map_anim->ma_texture 	= bmp_pointers[MAPLOAD_REMAP_TEX(t)];
+				map_anim->ma_texture 	= MAPLOAD_GET_TEX(MAPLOAD_REMAP_TEX(t));
 
 				map_uv_info++;
 				}

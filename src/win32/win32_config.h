@@ -17,7 +17,8 @@ typedef enum {
 typedef enum {
     FROGGER_DISC_REGION_USA = 0, /* NTSC-U SLUS_005.06 (Build 71) */
     FROGGER_DISC_REGION_PAL = 1, /* EUR    SLES_007.04 (Build 75) */
-    FROGGER_DISC_REGION_JPN = 2  /* NTSC-J SLPS_013.99 (Build 80) */
+    FROGGER_DISC_REGION_JPN = 2, /* NTSC-J SLPS_013.99 (Build 80) */
+    FROGGER_DISC_REGION_PC  = 3  /* Windows 95 Retail CD (FROGGER.EXE + FROGPSX.MWD) */
 } FroggerDiscRegion;
 
 typedef enum {
@@ -46,6 +47,8 @@ typedef struct {
     int   bloom;                 /* 0 = Off, 1 = Half-res separable Gaussian bloom */
     int   soft_shadows;          /* 0 = Off, 1 = Soft 3x3 PCF contact shadows */
     int   hd_textures;           /* 0 = Off, 1 = Load optional PNG overrides from mods/textures/ */
+    int   visual_style;          /* 0 = PS1 (default), 1 = PC (Win95) when both discs are available */
+    int   pc_true_color;         /* 1 = 32-bit True Color PC textures (default in PC mode), 0 = 16-bit PS1 VRAM */
 
     /* Audio */
     int   music_volume;          /* 0..8 (default 3) */
@@ -102,6 +105,9 @@ void FroggerConfig_ApplyRuntime(void);
 
 int         FroggerWin32_GetDiscRegion(void);
 const char* FroggerWin32_GetDiscRegionName(void);
+int         FroggerWin32_IsPcDisc(void);
+int         FroggerWin32_HasBothDiscs(void);
+void        FroggerWin32_RequestRelaunchWithStyle(int new_style);
 int         FroggerWin32_GetConfiguredLanguage(void);
 unsigned long FroggerWin32_RemapDiscResourceId(unsigned long raw_id);
 

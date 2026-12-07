@@ -107,6 +107,7 @@ int g_cdComQueueCount = 0;
 
 int g_cdCurrentSector = 0;
 int g_cdSectorSize = CD_SECTOR_SIZE_MODE2;	// default
+int g_cdSectorDataOffset = 24;				// 24=Mode2/2352, 16=Mode1/2352, 0=ISO/2048
 int g_cdCurrentTrack = 1;					// default
 int g_cdNumFrames = 0;
 int g_CD_com = 0;
@@ -131,7 +132,16 @@ void PsyX_CDFS_Init(const char* imageFileName, int track /*= 0*/, int sectorSize
 		g_cdCurrentTrack = track;
 	
 	if (sectorSize > 0)
+	{
 		g_cdSectorSize = sectorSize;
+		g_cdSectorDataOffset = (sectorSize == 2048) ? 0 : 24;
+	}
+}
+
+void PsyX_CDFS_SetSectorDataOffset(int dataOffset)
+{
+	if (dataOffset >= 0 && dataOffset + 2048 <= 2352)
+		g_cdSectorDataOffset = dataOffset;
 }
 
 void PsyX_CDFS_Init_Mem(const u_int* data, int size, int track /*= 0*/, int sectorSize /*= 0*/)
@@ -148,30 +158,69 @@ void PsyX_CDFS_Init_Mem(const u_int* data, int size, int track /*= 0*/, int sect
 		g_cdCurrentTrack = track;
 
 	if (sectorSize > 0)
+	{
 		g_cdSectorSize = sectorSize;
+		g_cdSectorDataOffset = (sectorSize == 2048) ? 0 : 24;
+	}
 }
 
 // utility function
-int GetCurrentDirName(char* dest, char* src)
+static int GetCurrentDirNameSafe(char* dest, int destCap, const char* src)
 {
-	char* str;
-
-	str = dest;
-	
-	// start with folders
-	strncpy(str, src, 16);
-	
-	while (*str)
+	int i = 0;
+	while (src[i] && src[i] != '\\' && src[i] != '/' && i < destCap - 1)
 	{
-		if (*str == '\\')
-		{
-			*str = 0;
-			break;
-		}
-		str++;
+		dest[i] = src[i];
+		i++;
 	}
+	dest[i] = '\0';
+	return i;
+}
 
-	return str - dest;
+static int cd_read_user_sector(u_int lba, u_char out2048[2048])
+{
+	u_char raw[2352];
+	int ssz = (g_cdSectorSize >= 2048 && g_cdSectorSize <= 2352) ? g_cdSectorSize : 2352;
+	int doff = (g_cdSectorDataOffset >= 0 && g_cdSectorDataOffset + 2048 <= ssz) ? g_cdSectorDataOffset : 0;
+	vfseek(&g_imageFile, (long)lba * (long)ssz, SEEK_SET);
+	if (vfread(raw, (size_t)ssz, 1, &g_imageFile) != 1)
+		return 0;
+	memcpy(out2048, raw + doff, 2048);
+	return 1;
+}
+
+static int cd_name_matches(const char* entryName, int entryLen, const char* target)
+{
+	int tlen = (int)strlen(target);
+	if (entryLen == tlen)
+	{
+		for (int i = 0; i < tlen; i++)
+		{
+			char a = entryName[i];
+			char b = target[i];
+			if (a >= 'a' && a <= 'z') a = (char)(a - 'a' + 'A');
+			if (b >= 'a' && b <= 'z') b = (char)(b - 'a' + 'A');
+			if (a != b) return 0;
+		}
+		return 1;
+	}
+	/* Also allow matching when target or entry omits ";1" */
+	int elen_no_ver = entryLen;
+	if (elen_no_ver >= 2 && entryName[elen_no_ver - 2] == ';' && entryName[elen_no_ver - 1] == '1')
+		elen_no_ver -= 2;
+	int tlen_no_ver = tlen;
+	if (tlen_no_ver >= 2 && target[tlen_no_ver - 2] == ';' && target[tlen_no_ver - 1] == '1')
+		tlen_no_ver -= 2;
+	if (elen_no_ver != tlen_no_ver) return 0;
+	for (int i = 0; i < elen_no_ver; i++)
+	{
+		char a = entryName[i];
+		char b = target[i];
+		if (a >= 'a' && a <= 'z') a = (char)(a - 'a' + 'A');
+		if (b >= 'a' && b <= 'z') b = (char)(b - 'a' + 'A');
+		if (a != b) return 0;
+	}
+	return 1;
 }
 
 //----------------------------------------------------------
@@ -202,13 +251,11 @@ int PsyX_CD_CheckImageAvailable()
 
 CdlFILE* CdSearchFile(CdlFILE* fp, char* name)
 {
-	char pathPart[16];
-	int tocLocalOffset;
-	TOC* toc;
-	int pathOfs;
-	int dirLevel;
-
-	Sector sector;
+	char pathPart[64];
+	u_char sec[2048];
+	u_int dirLba = CD_ROOT_DIRECTORY_SECTOR;
+	u_int dirSize = 2048;
+	const char* cursor;
 
 	memset(fp, 0, sizeof(CdlFILE));
 
@@ -225,73 +272,86 @@ CdlFILE* CdSearchFile(CdlFILE* fp, char* name)
 #ifdef _DEBUG
 	eprintf("CdSearchFile: %s\n", name);
 #endif
-	
-	dirLevel = 0;
-	
-	// go to sector 22
-	vfseek(&g_imageFile, CD_ROOT_DIRECTORY_SECTOR * g_cdSectorSize, SEEK_SET);
-	vfread(&sector, sizeof(Sector), 1, &g_imageFile);
-	
-	toc = (TOC*)&sector.data[0];
-	tocLocalOffset = 0;
 
-	if (name[0] == '\\')
-		name++;
-
-	pathOfs = GetCurrentDirName(pathPart, name);
-
-	while (toc->tocEntryLength != 0)
+	/* Read PVD (sector 16) to locate the real root directory LBA and size */
+	if (cd_read_user_sector(16, sec) && memcmp(sec + 1, "CD001", 5) == 0)
 	{
-		char* itemNameStr = (char*)&sector.data[tocLocalOffset + sizeof(TOC)];
-
-		// skip . and .. for now
-		if (*itemNameStr == 0 || *itemNameStr == 1)
-		{
-			tocLocalOffset += toc->tocEntryLength;
-			toc = (TOC*)&sector.data[tocLocalOffset];
-			
-			continue;
-		}
-		
-		if (!strcmp(itemNameStr, pathPart))
-		{
-			if(toc->flags & 2) // is directory
-			{
-				// get next directory name
-				pathOfs += GetCurrentDirName(pathPart, name + pathOfs + 1) + 1;
-
-				// read the needed sector with directory contents
-				dirLevel++;
-				vfseek(&g_imageFile, toc->sectorPosition[0] * g_cdSectorSize, SEEK_SET);
-				vfread(&sector, sizeof(Sector), 1, &g_imageFile);
-
-				tocLocalOffset = 0;;
-				toc = (TOC*)&sector.data[tocLocalOffset];
-				continue;
-			}
-			
-			memcpy(fp->name, itemNameStr, toc->nameLength);
-			
-			fp->size = toc->fileSize[0];
-			
-			vfseek(&g_imageFile, toc->sectorPosition[0] * g_cdSectorSize, SEEK_SET);
-			vfread(&sector, sizeof(Sector), 1, &g_imageFile);
-			
-			fp->pos.minute = sector.addr[0];
-			fp->pos.second = sector.addr[1];
-			fp->pos.sector = sector.addr[2];
-
-#if _DEBUG
-			eprintf("Found\n");
-#endif
-			return fp;
-		}
-
-		tocLocalOffset += toc->tocEntryLength;
-		toc = (TOC*)&sector.data[tocLocalOffset];
+		dirLba  = (u_int)sec[156 + 2] | ((u_int)sec[156 + 3] << 8) | ((u_int)sec[156 + 4] << 16) | ((u_int)sec[156 + 5] << 24);
+		dirSize = (u_int)sec[156 + 10] | ((u_int)sec[156 + 11] << 8) | ((u_int)sec[156 + 12] << 16) | ((u_int)sec[156 + 13] << 24);
+		if (dirSize == 0) dirSize = 2048;
 	}
 
-	return NULL;
+	cursor = name;
+	while (*cursor == '\\' || *cursor == '/') cursor++;
+
+	for (;;)
+	{
+		int segLen = GetCurrentDirNameSafe(pathPart, (int)sizeof(pathPart), cursor);
+		if (segLen == 0)
+			return NULL;
+		const char* nextCursor = cursor + segLen;
+		while (*nextCursor == '\\' || *nextCursor == '/') nextCursor++;
+		int expectDir = (*nextCursor != '\0');
+
+		u_int nsec = (dirSize + 2047u) / 2048u;
+		int found = 0;
+		for (u_int s = 0; s < nsec && !found; s++)
+		{
+			if (!cd_read_user_sector(dirLba + s, sec))
+				return NULL;
+
+			int tocLocalOffset = 0;
+			while (tocLocalOffset + (int)sizeof(TOC) <= 2048)
+			{
+				TOC* toc = (TOC*)&sec[tocLocalOffset];
+				if (toc->tocEntryLength == 0)
+					break;
+				if (tocLocalOffset + toc->tocEntryLength > 2048)
+					break;
+
+				const char* itemNameStr = (const char*)&sec[tocLocalOffset + sizeof(TOC)];
+				int nameLen = (int)toc->nameLength;
+				if (tocLocalOffset + (int)sizeof(TOC) + nameLen <= 2048 &&
+				    !(nameLen == 1 && (itemNameStr[0] == 0 || itemNameStr[0] == 1)))
+				{
+					if (cd_name_matches(itemNameStr, nameLen, pathPart))
+					{
+						if (toc->flags & 2) // is directory
+						{
+							if (!expectDir)
+								return NULL;
+							dirLba = toc->sectorPosition[0];
+							dirSize = toc->fileSize[0];
+							if (dirSize == 0) dirSize = 2048;
+							cursor = nextCursor;
+							found = 1;
+							break;
+						}
+						if (expectDir)
+							return NULL;
+
+						int copyLen = nameLen;
+						if (copyLen >= (int)sizeof(fp->name)) copyLen = (int)sizeof(fp->name) - 1;
+						memcpy(fp->name, itemNameStr, (size_t)copyLen);
+						fp->name[copyLen] = '\0';
+
+						fp->size = toc->fileSize[0];
+						CdIntToPos((int)toc->sectorPosition[0], &fp->pos);
+
+#if _DEBUG
+						eprintf("Found\n");
+#endif
+						return fp;
+					}
+				}
+
+				tocLocalOffset += toc->tocEntryLength;
+			}
+		}
+
+		if (!found)
+			return NULL;
+	}
 }
 
 int CdReadFile(char* file, u_long* addr, int nbyte)
@@ -506,12 +566,14 @@ int CdReadSync(int mode, u_char* result)
 			{
 				if (readMode == RM_DATA)
 				{
-					Sector sector;
+					u_char raw[2352];
+					int ssz = (g_cdSectorSize >= 2048 && g_cdSectorSize <= 2352) ? g_cdSectorSize : 2352;
+					int doff = (g_cdSectorDataOffset >= 0 && g_cdSectorDataOffset + 2048 <= ssz) ? g_cdSectorDataOffset : 0;
 
-					vfread(&sector, sizeof(Sector), 1, &g_imageFile);
+					vfread(raw, (size_t)ssz, 1, &g_imageFile);
 
-					memcpy(g_cdComQueue[i].p, &sector.data[0], sizeof(sector.data));
-					g_cdComQueue[i].p += sizeof(sector.data);
+					memcpy(g_cdComQueue[i].p, raw + doff, 2048);
+					g_cdComQueue[i].p += 2048;
 				}
 				else if (readMode == RM_XA_AUDIO)
 				{

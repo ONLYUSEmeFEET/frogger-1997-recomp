@@ -1287,6 +1287,11 @@ MR_VOID	MRAllocPackedResource(MR_ULONG ap_resource_id)
 
 	// For us to process a resource, it has to have been loaded.
 	MR_ASSERT(ap_resinfo_ptr->ri_address != NULL);
+#ifdef FROGGER_WIN32_PORT
+	if (ap_resinfo_ptr->ri_address == NULL || !(ap_resinfo_ptr->ri_flags & MR_RES_TYPE_DEPACK_MANUAL) ||
+	    ap_resinfo_ptr->ri_depacked_address != NULL)
+		return;
+#endif
 	
 	// Resources that aren't flagged as MR_RES_TYPE_DEPACK_MANUAL cannot be processed with this function
 	MR_ASSERT(ap_resinfo_ptr->ri_flags & MR_RES_TYPE_DEPACK_MANUAL);
@@ -1396,6 +1401,10 @@ MR_VOID	MRFreePackedResource(MR_ULONG fp_resource_id)
 
 	// For us to free a packed resource, it has to have been previoulsy through MRAllocPackedResource()
 	MR_ASSERT(fp_resinfo_ptr->ri_depacked_address != NULL);
+#ifdef FROGGER_WIN32_PORT
+	if (fp_resinfo_ptr->ri_depacked_address == NULL)
+		return;
+#endif
 		
 	fp_byte_memory_ptr = (MR_UBYTE*)fp_resinfo_ptr->ri_depacked_address;
 

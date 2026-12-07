@@ -81,11 +81,13 @@ void FroggerXA_SetDiscImage(const char* disc_path) {
             s_disc_path[sizeof(s_disc_path) - 1] = '\0';
             memset(s_xa_locs, 0, sizeof(s_xa_locs));
             s_xa_indexed = 0;
+            { extern void frogger_xa_reset_cdda(void); frogger_xa_reset_cdda(); }
         }
     } else {
         s_disc_path[0] = '\0';
         memset(s_xa_locs, 0, sizeof(s_xa_locs));
         s_xa_indexed = 0;
+        { extern void frogger_xa_reset_cdda(void); frogger_xa_reset_cdda(); }
     }
 }
 
@@ -456,6 +458,151 @@ static ALuint load_wav_to_al(const char* path) {
     return albuf;
 }
 
+/* ============================================================================
+ * 1997 PC Red Book CD-DA Track Loader (.bin + companion .cue)
+ * ============================================================================ */
+typedef struct {
+    int      valid;
+    uint32_t start_lba;
+    uint32_t end_lba;
+} PcCddaTrack;
+
+static PcCddaTrack s_cdda_tracks[64];
+static int         s_cdda_indexed = 0;
+
+void frogger_xa_reset_cdda(void) {
+    memset(s_cdda_tracks, 0, sizeof(s_cdda_tracks));
+    s_cdda_indexed = 0;
+}
+
+static void index_pc_cdda_cue(void) {
+    if (s_cdda_indexed) return;
+    s_cdda_indexed = 1;
+    memset(s_cdda_tracks, 0, sizeof(s_cdda_tracks));
+    if (!s_disc_path[0]) return;
+
+    char cue_path[520];
+    strncpy(cue_path, s_disc_path, sizeof(cue_path) - 1);
+    cue_path[sizeof(cue_path) - 1] = '\0';
+    char* dot = strrchr(cue_path, '.');
+    if (dot && (size_t)(dot - cue_path) + 5u < sizeof(cue_path)) {
+        strcpy(dot, ".cue");
+    } else {
+        return;
+    }
+
+    FILE* fc = fopen(cue_path, "r");
+    if (!fc && dot) {
+        strcpy(dot, ".CUE");
+        fc = fopen(cue_path, "r");
+    }
+    if (!fc) {
+        fprintf(stderr, "[FroggerXA] PC .cue sheet not found next to '%s'; CD-DA music disabled.\n", s_disc_path);
+        return;
+    }
+
+    /* Get total .bin sector count for final track length */
+    uint32_t total_lba = 0;
+    FILE* fb = fopen(s_disc_path, "rb");
+    if (fb) {
+        if (_fseeki64(fb, 0, SEEK_END) == 0) {
+            int64_t fsz = _ftelli64(fb);
+            if (fsz > 0) total_lba = (uint32_t)(fsz / 2352LL);
+        }
+        fclose(fb);
+    }
+
+    char line[256];
+    int cur_track = -1;
+    int cur_is_audio = 0;
+    int prev_track = -1;
+    while (fgets(line, sizeof(line), fc)) {
+        int tnum = 0;
+        char ttype[32] = { 0 };
+        if (sscanf(line, " TRACK %d %31s", &tnum, ttype) == 2) {
+            cur_track = (tnum >= 1 && tnum < 64) ? tnum : -1;
+            cur_is_audio = (_stricmp(ttype, "AUDIO") == 0);
+            continue;
+        }
+        int idx_num = 0, mm = 0, ss = 0, ff = 0;
+        if (cur_track >= 0 && sscanf(line, " INDEX %d %d:%d:%d", &idx_num, &mm, &ss, &ff) == 4 && idx_num == 1) {
+            uint32_t lba = (uint32_t)((mm * 60 + ss) * 75 + ff);
+            if (prev_track >= 0 && s_cdda_tracks[prev_track].valid && lba > s_cdda_tracks[prev_track].start_lba) {
+                s_cdda_tracks[prev_track].end_lba = lba;
+            }
+            if (cur_is_audio) {
+                s_cdda_tracks[cur_track].valid = 1;
+                s_cdda_tracks[cur_track].start_lba = lba;
+                s_cdda_tracks[cur_track].end_lba = total_lba;
+                prev_track = cur_track;
+            }
+        }
+    }
+    fclose(fc);
+}
+
+static int map_ps1_xa_to_pc_cdda_track(int file_id, int channel) {
+    static const int k_map[5][7] = {
+        /* L_TUNES1 */ { 18,  9,  2, 21, 16,  3, 20 },
+        /* L_TUNES2 */ { 14, 12,  4, 10, 17,  8,  5 },
+        /* L_TUNES3 */ { 11,  6, 19, 15,  7, 13, 13 },
+        /* L_TUNES4 */ { 23, 24, 25, 26, 27, 27, 28 },
+        /* L_TUNES5 */ { 29, 30, 31, 32, 30, 29, 30 }
+    };
+    if (file_id < 0 || file_id >= 5 || channel < 0 || channel >= 7) return -1;
+    return k_map[file_id][channel];
+}
+
+static ALuint load_cdda_from_pc_disc_to_al(int file_id, int channel) {
+    index_pc_cdda_cue();
+    int tnum = map_ps1_xa_to_pc_cdda_track(file_id, channel);
+    if (tnum < 2 || tnum >= 64 || !s_cdda_tracks[tnum].valid) return 0;
+
+    uint32_t start_lba = s_cdda_tracks[tnum].start_lba;
+    uint32_t end_lba   = s_cdda_tracks[tnum].end_lba;
+    if (end_lba <= start_lba) return 0;
+
+    uint32_t nsec = end_lba - start_lba;
+    if (nsec > 18000u) nsec = 18000u; /* cap at 4 minutes */
+    size_t nbytes = (size_t)nsec * 2352u;
+
+    FILE* f = fopen(s_disc_path, "rb");
+    if (!f) return 0;
+    if (_fseeki64(f, (int64_t)start_lba * 2352LL, SEEK_SET) != 0) {
+        fclose(f);
+        return 0;
+    }
+
+    uint8_t* pcm = (uint8_t*)malloc(nbytes);
+    if (!pcm) { fclose(f); return 0; }
+    size_t got = fread(pcm, 1, nbytes, f);
+    fclose(f);
+    if (got < 2352u) { free(pcm); return 0; }
+
+    /* Trim trailing CD-DA pregap silence for seamless looping */
+    size_t total_frames = got / 4u;
+    const int16_t* s16 = (const int16_t*)pcm;
+    size_t last_audible = 0;
+    for (size_t fi = total_frames; fi > 0; fi--) {
+        int l = s16[(fi - 1) * 2u];
+        int r = s16[(fi - 1) * 2u + 1u];
+        if (l > 64 || l < -64 || r > 64 || r < -64) { last_audible = fi; break; }
+    }
+    size_t upload_bytes = got & ~(size_t)3u;
+    if (last_audible > 0) {
+        size_t trimmed = last_audible + (44100u * 35u) / 100u;
+        if (trimmed < total_frames) upload_bytes = trimmed * 4u;
+    }
+    upload_bytes &= ~(size_t)3u;
+    if (upload_bytes == 0) { free(pcm); return 0; }
+
+    ALuint albuf = 0;
+    alGenBuffers(1, &albuf);
+    alBufferData(albuf, AL_FORMAT_STEREO16, pcm, (ALsizei)upload_bytes, 44100);
+    free(pcm);
+    return albuf;
+}
+
 void FroggerXA_Play(int file_id, int channel, int loop) {
     FroggerXA_Init();
     if (!s_bgm_source) return;
@@ -468,7 +615,12 @@ void FroggerXA_Play(int file_id, int channel, int loop) {
         s_bgm_buffer = load_wav_to_al(path);
     }
     if (!s_bgm_buffer) {
-        s_bgm_buffer = load_xa_from_disc_to_al(file_id, channel);
+        extern int FroggerWin32_IsPcDisc(void);
+        if (FroggerWin32_IsPcDisc()) {
+            s_bgm_buffer = load_cdda_from_pc_disc_to_al(file_id, channel);
+        } else {
+            s_bgm_buffer = load_xa_from_disc_to_al(file_id, channel);
+        }
     }
     if (!s_bgm_buffer) {
         fprintf(stderr, "[FroggerXA] Unable to decode XA track file=%d ch=%d from disc or ost_dir\n",
