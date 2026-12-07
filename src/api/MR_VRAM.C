@@ -61,12 +61,14 @@ static uint16_t    s_pc_clut_cells[PC_VRAM_CLUT_ROWS][PC_VRAM_CLUT_COLS];
 static MR_TEXTURE  s_pc_textures[PC_VRAM_MAX_TEX_ID];
 static MR_TEXTURE* s_pc_tex_ptrs[PC_VRAM_MAX_TEX_ID];
 static MR_TEXTURE** s_ps1_bmp_pointers = NULL;
+static uint8_t     s_pc_perm_tex_loaded[PC_VRAM_MAX_TEX_ID];
 
 void MRInitPcTextureList(MR_TEXTURE** ps1_bmp_ptrs)
 {
     s_ps1_bmp_pointers = ps1_bmp_ptrs;
     memset(s_pc_tex_cells, 0, sizeof(s_pc_tex_cells));
     memset(s_pc_clut_cells, 0, sizeof(s_pc_clut_cells));
+    memset(s_pc_perm_tex_loaded, 0, sizeof(s_pc_perm_tex_loaded));
     /* Reserve x=960..975, y=472..487 (4x4 cell coords r=118..121, c=144..147) for PC "ARCADE" sprite */
     for (int r = 118; r < 122; r++) {
         for (int c = 144; c < 148; c++) {
@@ -446,10 +448,10 @@ static MR_BOOL mr_process_pc_vlo(MR_ULONG pv_resource_id, MR_ULONG* pv_vlo_addr)
         }
 
         if (ts_id >= PC_VRAM_MAX_TEX_ID) continue;
-        /* Never let temporary VLOs (e.g. LS_ALL.VLO) steal permanent HUD font newfont3 (1846 -> PS1 480)
-         * owned by FIXE..FIXS_VRAM_VLO (res_id 0..4), otherwise freeing LS_ALL.VLO exposes im_newfont
-         * to being overwritten by large theme VLOs (Desert/Swamp). */
-        if (pv_resource_id >= 5u && ts_id == 1846u) continue;
+        /* Never let temporary VLOs (e.g. LS_ALL.VLO / LS_ALLM.VLO) steal permanent HUD/UI textures
+         * owned by FIXE..FIXS_VRAM_VLO (res_id 0..4), such as im_newfont (1846), im_opt_sec (1260),
+         * and im_sel_loading (1148), otherwise freeing LS_ALL.VLO exposes them to level VRAM overwrites. */
+        if (pv_resource_id >= 5u && s_pc_perm_tex_loaded[ts_id]) continue;
         MR_TEXTURE* tex = MRTexture_list_ptr[ts_id];
         if (!tex) continue;
         if (raw_w <= 0 || raw_h <= 0 || raw_w > 512 || raw_h > 512) continue;
@@ -586,11 +588,24 @@ static MR_BOOL mr_process_pc_vlo(MR_ULONG pv_resource_id, MR_ULONG* pv_vlo_addr)
                 tex->te_u3       = (MR_UBYTE)(u0 + te_w);
                 tex->te_v3       = (MR_UBYTE)(v0 + te_h);
 
+                if (pv_resource_id < 5u) {
+                    s_pc_perm_tex_loaded[ts_id] = 1u;
+                }
+
                 /* Mirror into PS1 bmp_pointers[ps1_id] so named C sprites (&im_*) & PS1 txl_*[] tables match */
                 if (s_ps1_bmp_pointers && ts_id < PC_TEX_REMAP_COUNT) {
                     uint16_t ps1_id = k_pc_to_ps1_tex[ts_id];
                     if (ps1_id < PS1_BMP_POINTER_MAX && s_ps1_bmp_pointers[ps1_id]) {
                         *s_ps1_bmp_pointers[ps1_id] = *tex;
+                    }
+                    /* PC LS_ALL.VLO ships only im_org1pic (PS1 199) and reuses it for ORG2..ORG5
+                     * (PS1 257..260: im_org2pic..im_org5pic). Mirror it so Retro Level 2-5 previews render. */
+                    if (ps1_id == 199u) {
+                        for (uint16_t dup = 257u; dup <= 260u; dup++) {
+                            if (s_ps1_bmp_pointers[dup]) {
+                                *s_ps1_bmp_pointers[dup] = *tex;
+                            }
+                        }
                     }
                 }
 
