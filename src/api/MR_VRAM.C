@@ -214,18 +214,21 @@ static int pc_vram_alloc_tex(uint16_t tag, int words_w, int rows_h, int bpp,
     return 0;
 }
 
-static uint16_t pc_rgb_to_ps1(uint8_t r, uint8_t g, uint8_t b, uint16_t ts_flags)
+static uint16_t pc_rgb_to_ps1(uint8_t r, uint8_t g, uint8_t b, uint16_t ts_flags, int pc_abr)
 {
-    if ((r | g | b) == 0u) {
-        if (ts_flags & MR_SPIF_BLACK_TRANSPARENT) return 0x0000u;
-        return (ts_flags & MR_SPIF_TRANSLUCENT) ? 0x8421u : 0x0421u;
-    }
-    uint16_t r5 = (uint16_t)(r >> 3);
-    uint16_t g5 = (uint16_t)(g >> 3);
-    uint16_t b5 = (uint16_t)(b >> 3);
+    /* PC MRProcessVLO (frogger-pc-decomp/u45a870.c:229-253) quantizes 24-bit RGB to 5-5-5 first,
+     * then keys transparent when the 5-5-5 value is 0 (r < 8 && g < 8 && b < 8).
+     * For ABR == 0, set STP (0x8000) so semi-trans polygons blend at 50% regardless of ts_flags & 1
+     * (opaque polys ignore STP on PS1/PsyCross). */
+    uint16_t r5  = (uint16_t)(r >> 3);
+    uint16_t g5  = (uint16_t)(g >> 3);
+    uint16_t b5  = (uint16_t)(b >> 3);
     uint16_t c16 = (uint16_t)((b5 << 10) | (g5 << 5) | r5);
-    if (c16 == 0u) c16 = 0x0421u;
-    if (ts_flags & MR_SPIF_TRANSLUCENT) c16 |= 0x8000u;
+    if (c16 == 0u) {
+        if (ts_flags & MR_SPIF_BLACK_TRANSPARENT) return 0x0000u;
+        c16 = 0x0421u;
+    }
+    if ((ts_flags & MR_SPIF_TRANSLUCENT) || pc_abr == 0) c16 |= 0x8000u;
     return c16;
 }
 
@@ -435,6 +438,10 @@ static MR_BOOL mr_process_pc_vlo(MR_ULONG pv_resource_id, MR_ULONG* pv_vlo_addr)
         uint8_t  ing_h    = hdr[23];
         int      pc_abr   = (int)((pc_tpage >> 8) & 3u);
         uint16_t ps1_id_hint = (ts_id < PC_TEX_REMAP_COUNT) ? k_pc_to_ps1_tex[ts_id] : 0xFFFFu;
+        if (pc_abr == 1) {
+            /* Additive blend in pc_tpage implies MR_SPIF_TRANSLUCENT for PS1 MR_SPRT / MR_MOF */
+            ts_flags |= MR_SPIF_TRANSLUCENT;
+        }
         if (ps1_id_hint == 1459u) pc_abr = 2; /* im_opt_menu_cloud: subtractive shadow behind menu */
         if (ps1_id_hint >= 99u && ps1_id_hint <= 108u) {
             /* im_32x32_0..9: PS1 hud.c hides timer digits via sc_base_colour=0 + additive blend (ABR=1) */
@@ -458,13 +465,16 @@ static MR_BOOL mr_process_pc_vlo(MR_ULONG pv_resource_id, MR_ULONG* pv_vlo_addr)
         size_t raw_bytes = (size_t)raw_w * (size_t)raw_h * 4u;
         if (data_off > vlo_size || raw_bytes > vlo_size - data_off) continue;
 
-        /* Crop PC bilinear padding border to effective in-game dimensions */
+        /* Crop PC bilinear padding border using exact TGENTRY UV origin (frogger-pc-decomp/u45a870.c:164-222):
+         * bx = hdr[20] - hdr[0], by = hdr[21] - hdr[2], falling back to centered crop if out of range. */
         int eff_w = ing_w ? (int)ing_w : 256;
         int eff_h = ing_h ? (int)ing_h : 256;
         if (eff_w > raw_w) eff_w = raw_w;
         if (eff_h > raw_h) eff_h = raw_h;
-        int bx = (raw_w - eff_w) / 2;
-        int by = (raw_h - eff_h) / 2;
+        int bx = (int)hdr[20] - (int)hdr[0];
+        int by = (int)hdr[21] - (int)hdr[2];
+        if (bx < 0 || bx > raw_w - eff_w) bx = (raw_w - eff_w) / 2;
+        if (by < 0 || by > raw_h - eff_h) by = (raw_h - eff_h) / 2;
 
         int orig_eff_w = eff_w, orig_eff_h = eff_h;
         int npix = eff_w * eff_h;
@@ -480,11 +490,11 @@ static MR_BOOL mr_process_pc_vlo(MR_ULONG pv_resource_id, MR_ULONG* pv_vlo_addr)
                 uint8_t b = src_px[si + 1u];
                 uint8_t g = src_px[si + 2u];
                 uint8_t r = src_px[si + 3u];
-                src16[y * eff_w + x] = pc_rgb_to_ps1(r, g, b, ts_flags);
+                src16[y * eff_w + x] = pc_rgb_to_ps1(r, g, b, ts_flags, pc_abr);
                 uint8_t a = 255u;
-                if ((r | g | b) == 0u && (ts_flags & MR_SPIF_BLACK_TRANSPARENT)) {
+                if (((r | g | b) < 8u) && (ts_flags & MR_SPIF_BLACK_TRANSPARENT)) {
                     a = 0u;
-                } else if ((ts_flags & MR_SPIF_TRANSLUCENT) && pc_abr == 0) {
+                } else if (pc_abr == 0) {
                     a = 128u;
                 }
                 size_t di = (size_t)(y * eff_w + x) * 4u;

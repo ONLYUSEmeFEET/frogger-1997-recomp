@@ -542,12 +542,14 @@ static void index_pc_cdda_cue(void) {
 }
 
 static int map_ps1_xa_to_pc_cdda_track(int file_id, int channel) {
+    /* Exact PC v3.0e CD-DA track mapping verified against frogger-pc-decomp:
+     * u43fbc0.c:2323 (Game Over = Track 22), u43e580.c:141 (Zone Complete = theme + 22 -> Tracks 23..32). */
     static const int k_map[5][7] = {
         /* L_TUNES1 */ { 18,  9,  2, 21, 16,  3, 20 },
         /* L_TUNES2 */ { 14, 12,  4, 10, 17,  8,  5 },
         /* L_TUNES3 */ { 11,  6, 19, 15,  7, 13, 13 },
-        /* L_TUNES4 */ { 23, 24, 25, 26, 27, 27, 28 },
-        /* L_TUNES5 */ { 29, 30, 31, 32, 30, 29, 30 }
+        /* L_TUNES4 */ { 23, 24, 25, 26, 27, 28, 29 },
+        /* L_TUNES5 */ { 30, 31, 32, 22, 31, 30, 31 }
     };
     if (file_id < 0 || file_id >= 5 || channel < 0 || channel >= 7) return -1;
     return k_map[file_id][channel];

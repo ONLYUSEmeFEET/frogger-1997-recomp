@@ -1646,6 +1646,45 @@ static void on_debug_key(int nKey, char down) {
     int net_active = FroggerNet_IsActive();
     int arcade_active = FroggerArcade_IsActive();
     char toast[128];
+
+    /* Authentic 1997 Windows PC retail pause-screen keyboard cheat phrases
+     * (verified against frogger-pc-decomp/u42f060.c:567-671 GameCheatModeCheck_42fda0). */
+    if (!net_active && !arcade_active && !(mods & (KMOD_CTRL | KMOD_ALT)) &&
+        FroggerWin32_GetQAPauseMode() != 0) {
+        char ch = 0;
+        if (nKey >= SDL_SCANCODE_A && nKey <= SDL_SCANCODE_Z) {
+            ch = (char)('A' + (nKey - SDL_SCANCODE_A));
+        } else if (nKey == SDL_SCANCODE_SPACE) {
+            ch = ' ';
+        }
+        if (ch != 0) {
+            static char s_pc_cheat_buf[40] = { 0 };
+            static int  s_pc_cheat_len = 0;
+            if (s_pc_cheat_len >= (int)sizeof(s_pc_cheat_buf) - 1) {
+                memmove(s_pc_cheat_buf, s_pc_cheat_buf + 1, sizeof(s_pc_cheat_buf) - 2);
+                s_pc_cheat_len = (int)sizeof(s_pc_cheat_buf) - 2;
+            }
+            s_pc_cheat_buf[s_pc_cheat_len++] = ch;
+            s_pc_cheat_buf[s_pc_cheat_len]   = '\0';
+            static const struct { const char* phrase; int id; const char* msg; } k_pc_cheats[4] = {
+                { "NO MORE ROAD SPLATS",              1, "CHEAT: INFINITE LIVES" },
+                { "SHOW ME MORE ZONES PLEASE",        2, "CHEAT: ALL ZONES UNLOCKED" },
+                { "WAY TOO HARD FOR THE LIKES OF ME", 3, "CHEAT: ALL LEVELS UNLOCKED" },
+                { "NO MORE TIMEOUT DEATHS PLEASE",    4, "CHEAT: INFINITE TIME TOGGLED" },
+            };
+            for (int ci = 0; ci < 4; ci++) {
+                int plen = (int)strlen(k_pc_cheats[ci].phrase);
+                if (s_pc_cheat_len >= plen &&
+                    strcmp(s_pc_cheat_buf + (s_pc_cheat_len - plen), k_pc_cheats[ci].phrase) == 0) {
+                    FroggerWin32_TriggerCheat(k_pc_cheats[ci].id);
+                    UI_ShowToast(k_pc_cheats[ci].msg, 2.2);
+                    s_pc_cheat_len = 0;
+                    s_pc_cheat_buf[0] = '\0';
+                    break;
+                }
+            }
+        }
+    }
     if (mods & (KMOD_SHIFT | KMOD_CTRL)) {
         if (net_active || arcade_active) {
             UI_ShowToast(net_active ? "CHEATS DISABLED IN NETWORK MATCH" : "CHEATS DISABLED IN ARCADE MODE", 1.8);

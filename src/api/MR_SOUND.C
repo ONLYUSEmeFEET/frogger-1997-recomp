@@ -438,6 +438,15 @@ MR_LONG	MRSNDPlaySound(	MR_USHORT	ps_sound_id,
 					ps_voice_info->vo_current_fine,
 					ps_voice_info->vo_current_vol_l,	
 					ps_voice_info->vo_current_vol_r);
+#ifdef FROGGER_WIN32_PORT
+	/* PC .VB banks are raw 16-bit PCM without PS1 SPU ADPCM loop flags; propagate MRSNDVF_LOOPED
+	 * explicitly (matching PC MRSNDPlaySound_44c290 DSBPLAY_LOOPING in frogger-pc-decomp/u44bdc0.c). */
+	if (ps_sample_info->si_flags & MRSNDVF_LOOPED)
+		{
+		extern void FroggerSnd_SetVoiceLoop(short voice, int loop);
+		FroggerSnd_SetVoiceLoop((short)ps_voice_loop, 1);
+		}
+#endif
 					
 	// Return voice identification tag
 	return((ps_voice_info->vo_current_ident << 16)|(ps_voice_loop));

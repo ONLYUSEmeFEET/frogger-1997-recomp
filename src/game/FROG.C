@@ -1841,16 +1841,18 @@ MR_ULONG FrogModeMovementStationary(FROG* frog, MR_ULONG mode, MR_ULONG* react_f
     MR_ULONG flags = 0;
 
     if (frog->fr_flags & FROG_ON_ENTITY) {
-        entity = frog->fr_entity->en_live_entity;
-        svec.vx = (frog->fr_entity_ofs.vx >> 16);
-        svec.vy = (frog->fr_entity_ofs.vy >> 16);
-        svec.vz = (frog->fr_entity_ofs.vz >> 16);
-        MRApplyMatrix(entity->le_lwtrans, &svec, &vec);
-        frog->fr_pos.vx = ((vec.vx + entity->le_lwtrans->t[0]) << 16);
-        frog->fr_pos.vy = ((vec.vy + entity->le_lwtrans->t[1]) << 16);
-        frog->fr_pos.vz = ((vec.vz + entity->le_lwtrans->t[2]) << 16);
-        frog->fr_y = (frog->fr_pos.vy >> 16);
-        flags |= FROG_MOVEMENT_CALLBACK_UPDATE_POS;
+        entity = frog->fr_entity ? frog->fr_entity->en_live_entity : NULL;
+        if (entity != NULL && entity->le_lwtrans != NULL) {
+            svec.vx = (frog->fr_entity_ofs.vx >> 16);
+            svec.vy = (frog->fr_entity_ofs.vy >> 16);
+            svec.vz = (frog->fr_entity_ofs.vz >> 16);
+            MRApplyMatrix(entity->le_lwtrans, &svec, &vec);
+            frog->fr_pos.vx = ((vec.vx + entity->le_lwtrans->t[0]) << 16);
+            frog->fr_pos.vy = ((vec.vy + entity->le_lwtrans->t[1]) << 16);
+            frog->fr_pos.vz = ((vec.vz + entity->le_lwtrans->t[2]) << 16);
+            frog->fr_y = (frog->fr_pos.vy >> 16);
+            flags |= FROG_MOVEMENT_CALLBACK_UPDATE_POS;
+        }
     }
 
     if ((Cameras[frog->fr_frog_id].ca_move_timer == 0) && (Cameras[frog->fr_frog_id].ca_twist_counter == 0)) {

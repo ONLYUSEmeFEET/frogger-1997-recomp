@@ -1209,8 +1209,11 @@ static int play_pc_rpl_stream(FILE* f, const char* filename, int max_frames) {
         return 0;
     }
 
+    /* PC .RPL streams run at 25 fps (HASLOGO=1190, INTRO=815, OUTRO=496) or 15 fps (CREDITS=2029)
+     * and always play to Movie_GetTotalFrames (frogger-pc-decomp/u43d6a0.c:140); ignore PS1's
+     * 15-fps str_numframes cap so PC movies are never truncated mid-playback. */
+    (void)max_frames;
     int total_frames = info.num_chunks;
-    if (max_frames > 0 && total_frames > max_frames) total_frames = max_frames;
 
     printf("[FroggerFMV] Playing PC Escape 130 %s (%dx%d @ %.1f fps, %d frames, %d Hz %dch)\n",
            filename, info.width, info.height, info.fps, total_frames, info.audio_rate, info.audio_ch);
@@ -1329,9 +1332,22 @@ static int play_pc_rpl_stream(FILE* f, const char* filename, int max_frames) {
             double target_sec = (double)(fi + 1) * frame_sec;
             for (;;) {
                 if (pump_fmv_input(&quit_app)) { skipped = 1; break; }
-                double elapsed = (double)(SDL_GetPerformanceCounter() - start_tick) / (double)perf_freq;
-                if (elapsed >= target_sec) break;
-                double rem_ms = (target_sec - elapsed) * 1000.0;
+                double now_sec = 0.0;
+                if (audio_active) {
+                    ALint st = 0;
+                    alGetSourcei(al_src, AL_SOURCE_STATE, &st);
+                    if (st == AL_PLAYING) {
+                        ALfloat off = 0.0f;
+                        alGetSourcef(al_src, AL_SEC_OFFSET, &off);
+                        now_sec = (double)off;
+                    } else {
+                        now_sec = (double)(SDL_GetPerformanceCounter() - start_tick) / (double)perf_freq;
+                    }
+                } else {
+                    now_sec = (double)(SDL_GetPerformanceCounter() - start_tick) / (double)perf_freq;
+                }
+                if (now_sec >= target_sec) break;
+                double rem_ms = (target_sec - now_sec) * 1000.0;
                 SDL_Delay(rem_ms > 4.0 ? 2 : 1);
             }
         }
@@ -1374,7 +1390,7 @@ static int play_pc_rpl_stream(FILE* f, const char* filename, int max_frames) {
         extern void FroggerWin32_RequestCleanExit(void);
         FroggerWin32_RequestCleanExit();
     }
-    return 1;
+    return skipped ? 1 : 0;
 }
 
 /* ============================================================================

@@ -453,6 +453,13 @@ short SsUtKeyOffV(short voice) {
     return 0;
 }
 
+void FroggerSnd_SetVoiceLoop(short voice, int loop) {
+    if (voice < 0 || voice >= MAX_VOICES) return;
+    if (s_voices[voice].source) {
+        alSourcei(s_voices[voice].source, AL_LOOPING, loop ? AL_TRUE : AL_FALSE);
+    }
+}
+
 short SsUtSetVVol(short vc, short voll, short volr) {
     apply_voice_vol(vc, voll, volr);
     return 0;

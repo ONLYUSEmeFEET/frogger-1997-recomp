@@ -176,6 +176,7 @@ This project stands on the shoulders of the original 1997 developers, the Frogge
 
 - **Millennium Interactive / SCE Cambridge Studio, Hasbro Interactive, and Konami** – Creators and rights holders of *Frogger* (1997).
 - **Kneesnap** – Byte-matching decompilation of `FROG.C` and leadership of the Highway Frogs / FrogLord preservation community.
+- **quarrel07 ([frogger-pc-decomp](https://github.com/quarrel07/frogger-pc-decomp))** – Byte-matching decompilation of the 1997 Windows PC release (`FROGGER.EXE` v3.0e + D3D/Glide renderers), used to verify and fix PC VLO cropping/alpha, CD-DA track mapping, looping PCM SFX, `.RPL` FMV playback, and PC pause-screen cheat phrases.
 - **Sonic Dreamcaster**, **Ethan & decomp.me contributors**, **mono21400 / Mc-muffin**, **pixel-stuck**, and **petrie911** – Decompilation setup, tooling, and function matching.
 - **REDRIVER2 Project (OpenDriver2 / PsyCross)** – MIT-licensed PlayStation 1 PSY-Q / GTE / GPU / SPU compatibility layer (`third_party/psycross/`).
 - **SDL2**, **OpenAL Soft**, **GLAD**, **stb_image**, and **MinGW-w64** – Cross-platform windowing, input, 3D audio, OpenGL loading, image decoding, and 32-bit Windows toolchain.
