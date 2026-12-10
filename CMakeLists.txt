@@ -247,7 +247,7 @@ target_compile_options(frogger PRIVATE
 )
 
 target_link_libraries(frogger PRIVATE psycross ws2_32 comdlg32 m)
-target_link_options(frogger PRIVATE -static-libgcc -static-libstdc++ -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic $<$<CONFIG:Release>:-s>)
+target_link_options(frogger PRIVATE -static-libgcc -static-libstdc++ -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic -Wl,--dynamicbase -Wl,--nxcompat -Wl,--major-subsystem-version,6 -Wl,--minor-subsystem-version,0 $<$<CONFIG:Release>:-s>)
 
 # Copy runtime DLLs & RecompLauncher manifest next to frogger.exe automatically
 add_custom_command(TARGET frogger POST_BUILD

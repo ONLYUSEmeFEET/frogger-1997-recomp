@@ -883,9 +883,9 @@ static int update_video_page(int is_pause) {
             }
         }
         int row_count_m = (s_vid_tab == 0) ? VID_ROW_COUNT : VFX_ROW_COUNT;
-        float ry0   = (s_vid_tab == 0) ? (py + 46.0f) : (py + 54.0f);
-        float rh    = (s_vid_tab == 0) ? 28.5f        : 44.0f;
-        float hith  = (s_vid_tab == 0) ? 25.0f        : 38.0f;
+        float ry0   = (s_vid_tab == 0) ? (py + 46.0f) : (py + 48.0f);
+        float rh    = (s_vid_tab == 0) ? 27.0f        : 35.0f;
+        float hith  = (s_vid_tab == 0) ? 24.0f        : 29.0f;
         int mact = mouse_hit_rows(px + 18.0f, ry0, pw - 36.0f, rh, hith, row_count_m, &s_vid_row, 1);
         if (mact == -99) trig[NAV_BACK] = 1;
         else if (mact < 0) trig[NAV_LEFT] = 1;
@@ -1212,10 +1212,10 @@ static int update_gameplay_page(int is_pause) {
             }
         }
         int row_count_m = (s_gp_tab == 0) ? GP_ROW_COUNT : (s_gp_tab == 1 ? CH_ROW_COUNT : PR_ROW_COUNT);
-        float rh_m      = (s_gp_tab == 0) ? 32.0f : (s_gp_tab == 1 ? 42.0f : 62.0f);
-        float hith_m    = rh_m - 6.0f;
+        float rh_m      = (s_gp_tab == 0) ? 31.0f : (s_gp_tab == 1 ? 38.0f : 62.0f);
+        float hith_m    = rh_m - 5.0f;
         int prev_row = s_gp_row;
-        int mact = mouse_hit_rows(px + 20.0f, py + 60.0f, pw - 40.0f, rh_m, hith_m, row_count_m, &s_gp_row, (s_gp_tab != 2));
+        int mact = mouse_hit_rows(px + 20.0f, py + 58.0f, pw - 40.0f, rh_m, hith_m, row_count_m, &s_gp_row, (s_gp_tab != 2));
         if (s_gp_tab == 0 && gp_row_is_disabled(s_gp_row)) {
             s_gp_row = prev_row;
             mact = 0;
@@ -1482,14 +1482,14 @@ static int update_audio_page(int is_pause) {
 
     /* Mouse slider click/drag + Back button on Audio page */
     {
-        float px = 190.0f, py = 128.0f, pw = UI_VIRT_W - 380.0f;
-        float ry = py + 64.0f;
+        float px = 190.0f, py = 114.0f, pw = UI_VIRT_W - 380.0f;
+        float ry = py + 62.0f;
         if (UI_MouseRightClicked()) {
             UI_MouseConsumeClick();
             trig[NAV_BACK] = 1;
         } else {
             for (int i = 0; i < AUD_ROW_COUNT; i++) {
-                if (UI_MouseHit(px + 20.0f, ry + (float)i * 56.0f, pw - 40.0f, 44.0f)) {
+                if (UI_MouseHit(px + 20.0f, ry + (float)i * 54.0f, pw - 40.0f, 44.0f)) {
                     if (UI_MouseMoved() || UI_MouseLeftClicked()) s_aud_row = i;
                     if (i == AUD_ROW_BACK && UI_MouseLeftClicked()) {
                         UI_MouseConsumeClick();
@@ -2133,11 +2133,18 @@ PauseMenuAction FroggerMenuUI_UpdatePause(void) {
 
 static void draw_row_highlight(float x, float y, float w, float h, int selected) {
     if (selected) {
-        UI_DrawRect(x, y, w, h, UI_RGBA(32, 108, 68, 225));
+        UI_DrawRect(x, y, w, h, UI_RGBA(32, 108, 68, 228));
+        UI_DrawRect(x, y, 4.0f, h, UI_RGBA(255, 224, 68, 255));
         UI_DrawRectOutline(x, y, w, h, 1.5f, UI_RGBA(255, 228, 72, 245));
     } else {
         UI_DrawRect(x, y, w, h, UI_RGBA(10, 26, 40, 145));
     }
+}
+
+static void draw_menu_footer_tip(float px, float py, float pw, float ph, const char* tip) {
+    if (!tip || !tip[0]) return;
+    UI_DrawRect(px + 18.0f, py + ph - 36.0f, pw - 36.0f, 1.5f, UI_RGBA(66, 134, 118, 190));
+    UI_DrawTextCentered(px + pw * 0.5f, py + ph - 24.0f, 1.12f, UI_RGBA(158, 224, 198, 238), tip);
 }
 
 static void draw_options_hub(void) {
@@ -2161,6 +2168,9 @@ static void draw_video_page(void) {
                     sel ? UI_RGBA(34, 114, 72, 245) : UI_RGBA(12, 34, 52, 200));
         UI_DrawRectOutline(tx, py + 10.0f, tab_w, 30.0f, sel ? 2.0f : 1.0f,
                            sel ? UI_RGBA(255, 234, 92, 255) : UI_RGBA(64, 120, 112, 180));
+        if (sel) {
+            UI_DrawRect(tx, py + 37.5f, tab_w, 2.5f, UI_RGBA(255, 224, 68, 255));
+        }
         UI_DrawTextCentered(tx + tab_w * 0.5f, py + 18.0f, 1.45f,
                             sel ? UI_RGBA(255, 244, 150, 255) : UI_RGBA(175, 205, 200, 215),
                             t == 0 ? "DISPLAY & TIMING" : "GRAPHICS FX (OPT-IN)");
@@ -2259,9 +2269,19 @@ static void draw_video_page(void) {
             UI_DrawTextRight(px + pw - 34.0f, ry + 11.0f, 1.38f, vcol, val);
             ry += row_h;
         }
-        UI_DrawTextCentered(UI_VIRT_W * 0.5f, py + ph - 34.0f, 1.15f,
-                            UI_RGBA(155, 206, 198, 220),
-                            "ALL ENHANCEMENTS ARE OPT-IN & DEFAULT OFF FOR AUTHENTIC 1997 PS1 VISUALS");
+        static const char* const k_fx_tips[VFX_ROW_COUNT] = {
+            "QUICKLY SWITCH BETWEEN CLASSIC 1997 PS1 AND ENHANCED HD GRAPHICS",
+            "SMOOTHES JAGGED 3D POLYGON EDGES WHILE KEEPING PIXEL ART CRISP",
+            "ADDS PLANAR WATER REFLECTIONS & ANIMATED RIPPLES ON WATER LEVELS",
+            "DYNAMIC POINT GLOW FROM FIREFLIES, EXPLOSIONS & PICKUPS",
+            "SOFT GAUSSIAN BLOOM GLOW ON HIGHLIGHTS (APPLIED BEFORE 2D HUD)",
+            "SOFT GROUNDED CONTACT SHADOWS UNDER FROGGER & ENTITIES",
+            "LOADS OPTIONAL HIGH-RES PNG TEXTURE OVERRIDES FROM mods/textures/",
+            "SWITCH BETWEEN PS1 AND 1997 PC (WIN95) DISC ASSETS (RELAUNCHES)",
+            "32-BIT FULL COLOR PC TEXTURES VS CLASSIC 16-BIT PS1-VRAM LOOK",
+            "RETURN TO PREVIOUS MENU"
+        };
+        draw_menu_footer_tip(px, py, pw, ph, k_fx_tips[(s_vid_row >= 0 && s_vid_row < VFX_ROW_COUNT) ? s_vid_row : 0]);
         UI_DrawHintBar("Q/E/TAB/LB/RB: SWITCH TAB   UP/DOWN: SELECT   LEFT/RIGHT: ADJUST   ENTER/A: TOGGLE   ESC/B: BACK");
         return;
     }
@@ -2294,7 +2314,7 @@ static void draw_video_page(void) {
 
     char val[64];
     float ry = py + 46.0f;
-    float row_h = 28.5f;
+    float row_h = 27.0f;
     for (int i = 0; i < VID_ROW_COUNT; i++) {
         int sel = (i == s_vid_row);
         draw_row_highlight(px + 18.0f, ry, pw - 36.0f, row_h - 3.0f, sel);
@@ -2382,6 +2402,23 @@ static void draw_video_page(void) {
         ry += row_h;
     }
 
+    static const char* const k_vid_tips[VID_ROW_COUNT] = {
+        "CHOOSE WHICH DISPLAY MONITOR THE GAME WINDOW OPENS ON",
+        "WINDOWED, BORDERLESS FULLSCREEN, OR EXCLUSIVE FULLSCREEN",
+        "WINDOWED RESOLUTION PRESET (PRESS APPLY DISPLAY MODE BELOW)",
+        "APPLY MONITOR, DISPLAY MODE & RESOLUTION IMMEDIATELY",
+        "16:9 HOR+ EXPANDS VIEW WITHOUT STRETCHING; 4:3 IS CLASSIC PS1",
+        "SYNCHRONIZES FRAMES TO MONITOR REFRESH TO PREVENT TEARING",
+        "BILINEAR SMOOTHS TEXTURES; SHARP PS1 KEEPS CRISP RETRO PIXELS",
+        "REDUCES PS1 TEXTURE WARPING ON ANGLED 3D POLYGONS",
+        "USES HARDWARE DEPTH BUFFER INSTEAD OF PS1 ORDERING TABLE",
+        "ADJUSTS GAMEPLAY CAMERA ZOOM (DRAG SLIDER OR LEFT/RIGHT)",
+        "LOCKS RETRO STAGES TO A CENTERED FULL-BOARD ARCADE CAMERA",
+        "DECOUPLED HIGH-FPS INTERPOLATION WITH AUTHENTIC 1997 PHYSICS",
+        "30 HZ MATCHES NTSC PS1; 25 HZ MATCHES PAL PS1 & 1997 PC TIMING",
+        "RETURN TO PREVIOUS MENU"
+    };
+    draw_menu_footer_tip(px, py, pw, ph, k_vid_tips[(s_vid_row >= 0 && s_vid_row < VID_ROW_COUNT) ? s_vid_row : 0]);
     UI_DrawHintBar("Q/E/TAB/LB/RB: SWITCH TAB   UP/DOWN: SELECT   LEFT/RIGHT: ADJUST   ENTER/A: APPLY   ALT+ENTER: FULLSCREEN   ESC/B: BACK");
 }
 
@@ -2403,13 +2440,16 @@ static void draw_gameplay_page(void) {
                     sel ? UI_RGBA(34, 114, 72, 245) : UI_RGBA(12, 34, 52, 200));
         UI_DrawRectOutline(tx, py + 14.0f, tab_w, 34.0f, sel ? 2.0f : 1.0f,
                            sel ? UI_RGBA(255, 234, 92, 255) : UI_RGBA(64, 120, 112, 180));
+        if (sel) {
+            UI_DrawRect(tx, py + 45.5f, tab_w, 2.5f, UI_RGBA(255, 224, 68, 255));
+        }
         UI_DrawTextCentered(tx + tab_w * 0.5f, py + 25.0f, 1.35f,
                             sel ? UI_RGBA(255, 244, 150, 255) : UI_RGBA(175, 205, 200, 215),
                             s_gp_tab_names[t]);
     }
 
-    float ry = py + 60.0f;
-    float row_h = (s_gp_tab == 0) ? 32.0f : (s_gp_tab == 1 ? 42.0f : 62.0f);
+    float ry = py + 58.0f;
+    float row_h = (s_gp_tab == 0) ? 31.0f : (s_gp_tab == 1 ? 38.0f : 62.0f);
 
     if (s_gp_tab == 0) {
         const char* labels[GP_ROW_COUNT] = {
@@ -2498,10 +2538,23 @@ static void draw_gameplay_page(void) {
             UI_DrawTextRight(px + pw - 36.0f, ry + 9.0f, 1.34f, vcol, val);
             ry += row_h;
         }
-        if (Game_running) {
-            UI_DrawTextCentered(UI_VIRT_W * 0.5f, py + ph - 30.0f, 1.15f,
-                                UI_RGBA(240, 212, 128, 225),
-                                "SAVE / RELOAD / RESET AVAILABLE FROM OPTIONS MENU");
+        static const char* const k_gp_tips[GP_ROW_COUNT] = {
+            "SETS STARTING LIVES FOR NEW LEVELS (3, 5, OR 7 LIVES)",
+            "EASY DISABLES TIMEOUT DEATHS; NORMAL & HARD MATCH RETAIL TIMERS",
+            "VANILLA IS RETAIL 1997; RESTORED ADDS BONUS SP ARENAS & FIXES",
+            "CHANGES IN-GAME TEXT LANGUAGE (RELOADS LANGUAGE VRAM ASSETS)",
+            "SKIP OR PLAY INTRO, HASBRO LOGO, OUTRO & CREDITS FMV CUTSCENES",
+            "CUSTOMIZE FROG MODELS, DUAL-TONE COLORS & EXPORT .OBJ MESHES",
+            "BROWSE OPTIONAL ARCHIVE GALLERY, 3D MODEL VIEWER & TIMELINE",
+            "WRITE CURRENT UNLOCKS & HIGH SCORES TO saves/frogger.sav",
+            "RELOAD SAVED PROGRESS FROM saves/frogger.sav",
+            "CLEAR ALL SAVED LEVEL UNLOCKS & HIGH SCORES (DOUBLE CONFIRM)",
+            "RETURN TO PREVIOUS MENU"
+        };
+        if (Game_running && (s_gp_row >= GP_ROW_MUSEUM && s_gp_row <= GP_ROW_RESET_PROG)) {
+            draw_menu_footer_tip(px, py, pw, ph, "SAVE / RELOAD / RESET & MUSEUM ARE AVAILABLE FROM THE OPTIONS MENU");
+        } else {
+            draw_menu_footer_tip(px, py, pw, ph, k_gp_tips[(s_gp_row >= 0 && s_gp_row < GP_ROW_COUNT) ? s_gp_row : 0]);
         }
     } else if (s_gp_tab == 1) {
         const char* labels[CH_ROW_COUNT] = {
@@ -2561,6 +2614,18 @@ static void draw_gameplay_page(void) {
             UI_DrawTextRight(px + pw - 36.0f, ry + 11.0f, 1.38f, vcol, val);
             ry += row_h;
         }
+        static const char* const k_ch_tips[CH_ROW_COUNT] = {
+            "TOGGLE INFINITE LIVES (PC PAUSE CODE: NO MORE ROAD SPLATS)",
+            "UNLOCK ALL ZONES (PC PAUSE CODE: SHOW ME MORE ZONES PLEASE)",
+            "UNLOCK ALL LEVELS (PC PAUSE CODE: WAY TOO HARD FOR THE LIKES OF ME)",
+            "FREEZE LEVEL TIMER (PC PAUSE CODE: NO MORE TIMEOUT DEATHS PLEASE)",
+            "DISABLES HAZARD & ENEMY COLLISION DEATHS FOR TESTING",
+            "TOGGLE FPS, MAP ID, FROG COORDS & PERFORMANCE HUD (F1)",
+            "TOGGLE 3D POLYGON WIREFRAME RENDERING (F2)",
+            "HIGHLIGHT WALKABLE GRID TILES IN 3D (SHIFT+F6)",
+            "RETURN TO PREVIOUS MENU"
+        };
+        draw_menu_footer_tip(px, py, pw, ph, k_ch_tips[(s_gp_row >= 0 && s_gp_row < CH_ROW_COUNT) ? s_gp_row : 0]);
     } else if (s_gp_tab == 2) {
         static const char* const pr_titles[PR_ROW_COUNT] = {
             "PRESET: AUTHENTIC 1997 PS1",
@@ -2598,12 +2663,12 @@ static void draw_gameplay_page(void) {
 }
 
 static void draw_audio_page(void) {
-    float px = 190.0f, py = 128.0f, pw = UI_VIRT_W - 380.0f, ph = 260.0f;
+    float px = 190.0f, py = 114.0f, pw = UI_VIRT_W - 380.0f, ph = 286.0f;
     UI_DrawPanel(px, py, pw, ph, UI_RGBA(8, 22, 36, 240), UI_RGBA(246, 210, 62, 245));
     UI_DrawTextCentered(UI_VIRT_W * 0.5f, py + 16.0f, 2.0f, UI_RGBA(255, 228, 72, 255), "AUDIO SETTINGS");
     UI_DrawRect(px + 20.0f, py + 46.0f, pw - 40.0f, 2.0f, UI_RGBA(66, 134, 118, 210));
 
-    float ry = py + 64.0f;
+    float ry = py + 62.0f;
     for (int i = 0; i < AUD_ROW_COUNT; i++) {
         int sel = (i == s_aud_row);
         draw_row_highlight(px + 20.0f, ry, pw - 40.0f, 44.0f, sel);
@@ -2619,10 +2684,14 @@ static void draw_audio_page(void) {
             UI_DrawTextRight(px + pw - 36.0f, ry + 14.0f, 1.45f,
                              sel ? UI_RGBA(140, 255, 178, 255) : UI_RGBA(170, 220, 206, 235), vbuf);
         }
-        ry += 56.0f;
+        ry += 54.0f;
     }
 
-    UI_DrawHintBar("UP/DOWN: SELECT   LEFT/RIGHT: ADJUST VOLUME   ESC/B: BACK");
+    draw_menu_footer_tip(px, py, pw, ph,
+                         FroggerWin32_IsPcDisc()
+                             ? "ACTIVE AUDIO: PC RED BOOK CD-DA + 16-BIT PCM SFX"
+                             : "ACTIVE AUDIO: PS1 XA-ADPCM MUSIC + SPU VAB SFX");
+    UI_DrawHintBar("UP/DOWN: SELECT   LEFT/RIGHT OR DRAG SLIDER: ADJUST VOLUME   ESC/B: BACK");
 }
 
 void FroggerMenuUI_DrawCustomizer(void) {
