@@ -55,6 +55,9 @@ screenshot/
 .vs/
 .idea/
 .agents/
+AGENTS.md
+GEMINI.md
+PROJECT_CONTEXT.md
 specs/
 developer-docs.md
 __pycache__/
