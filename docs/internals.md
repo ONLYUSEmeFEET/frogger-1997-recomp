@@ -42,7 +42,9 @@ python qa/run_qa.py --mode full    # ~2-3 min: full retail map sweep + visual co
 
 ## Debug Hotkeys
 
-- `F1` / `F2`: Debug HUD Overlay / Wireframe Mode.
+- `F1`: Debug HUD Overlay (or Net Telemetry during Network Race).
+- `F2`: Wireframe Mode.
+- `F3`: Debug Cheats (Timer Freeze + No-Collision; disabled in Network and Arcade modes).
 
 ## Decompilation & Preservation Credits
 

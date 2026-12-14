@@ -60,14 +60,15 @@ All bindings for Players 1-4 can be remapped inside **Options -> Controls**.
 | Hotkey | Function |
 | :--- | :--- |
 | `Alt + Enter` | Toggle Borderless Fullscreen |
-| `F4` | Switch 16:9 Widescreen and 4:3 Classic |
-| `F5` | Cycle Render FPS (`Native`, `60`, `120`, `144`) |
-| `F6` / `F7` | Toggle Bilinear Filtering / Perspective Correction |
-| `F8` | Switch 30 Hz (NTSC) and 25 Hz (PAL/PC) logic |
+| `F4` | Switch 30 Hz (NTSC) and 25 Hz (PAL/PC) logic |
+| `F5` | Toggle Bilinear and Sharp PS1 texture filtering |
+| `F6` / `F7` | Zoom camera in and out (`0.80x` to `3.50x`) |
+| `F8` | Switch 16:9 Widescreen and 4:3 Classic |
 | `F9` | Toggle Vanilla and Restored content mode |
 | `F10` / `F11` | Cycle Starting Lives (`3/5/7`) / Difficulty |
-| `Ctrl + F12` | Save lossless PNG screenshot to `screenshot/` |
-| `Shift + F1..F6` | Built-in cheats (Infinite Lives, Unlock Zones/Levels, Freeze Timer, Invincibility, Tile Overlay) |
+| `F12` | Quick-save progress and `frogger.ini` |
+| `PrintScreen` or `Ctrl + F12` | Save lossless PNG screenshot to `screenshot/` |
+| `Shift + F1..F6` | Built-in cheats (Infinite Lives, Unlock Zones/Levels, Freeze Timer, Invincibility, Tile Overlay; disabled in Network and Arcade modes) |
 
 ## Command-Line Options
 
