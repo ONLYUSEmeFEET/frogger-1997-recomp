@@ -2,6 +2,8 @@
 
 A native Windows 10 and 11 PC port of Millennium Interactive's 1997 *Frogger*. It adds true 16:9 widescreen, high-FPS interpolation, online multiplayer, a 3D Frog Customizer, and a 3D remake of the 1981 arcade game.
 
+*AI Disclosure: Developed with AI assistance from Gemini 4 (Gemini 4 Neon) in Google Antigravity.*
+
 <p align="center">
   <a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 </p>
@@ -116,4 +118,4 @@ For PsyCross rendering internals, disc streaming formats, mod export pipelines, 
 
 ---
 
-Created by [ONLYUSEmeFEET](https://github.com/ONLYUSEmeFEET) with gratitude to Millennium Interactive, Kneesnap, quarrel07, the Frogger decompilation community, and the OpenDriver2/PsyCross authors. Licensed under [LICENSE](LICENSE); see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for third-party notices.
+Created by [ONLYUSEmeFEET](https://github.com/ONLYUSEmeFEET) with AI assistance from Gemini 4 (Gemini 4 Neon) in Google Antigravity, with gratitude to Millennium Interactive, Kneesnap, quarrel07, the Frogger decompilation community, and the OpenDriver2/PsyCross authors. Licensed under [LICENSE](LICENSE); see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for third-party notices.
