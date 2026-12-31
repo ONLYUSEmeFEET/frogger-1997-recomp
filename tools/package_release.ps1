@@ -2,7 +2,8 @@
 # Contains ZERO copyrighted game/prototype assets and ZERO user frogger.ini configs.
 param(
     [string]$Version = "v1.3.4",
-    [switch]$ScanVT
+    [switch]$ScanVT,
+    [switch]$NoStrip
 )
 
 $ErrorActionPreference = "Stop"
@@ -35,14 +36,16 @@ foreach ($item in $required) {
     Copy-Item -Force $srcPath (Join-Path $stage $item.Dst)
 }
 
-# Strip debug symbols from the staged release executable for a cleaner, smaller PE binary
-$stripExe = Join-Path $root "third_party\mingw32\bin\strip.exe"
-if (-not (Test-Path $stripExe)) {
-    $stripCmd = Get-Command strip.exe -ErrorAction SilentlyContinue
-    if ($stripCmd) { $stripExe = $stripCmd.Source } else { $stripExe = $null }
-}
-if ($stripExe) {
-    & $stripExe --strip-all (Join-Path $stage "frogger.exe")
+# Strip debug symbols from staged MinGW release binaries only (never run GNU strip on MSVC/clang-cl PEs)
+if (-not $NoStrip) {
+    $stripExe = Join-Path $root "third_party\mingw32\bin\strip.exe"
+    if (-not (Test-Path $stripExe)) {
+        $stripCmd = Get-Command strip.exe -ErrorAction SilentlyContinue
+        if ($stripCmd) { $stripExe = $stripCmd.Source } else { $stripExe = $null }
+    }
+    if ($stripExe) {
+        & $stripExe --strip-all (Join-Path $stage "frogger.exe")
+    }
 }
 
 # Clean-room & config-safety audit (zero retail assets, zero frogger.ini, zero logs, zero saves)

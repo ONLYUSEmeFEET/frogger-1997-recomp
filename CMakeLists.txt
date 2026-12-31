@@ -5,10 +5,24 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 14)
 
 set(THIRD_PARTY_DIR "${CMAKE_SOURCE_DIR}/third_party")
-set(SDL2_ROOT       "${THIRD_PARTY_DIR}/SDL2/i686-w64-mingw32" CACHE PATH "SDL2 MinGW32 prefix")
-set(OPENAL_ROOT     "${THIRD_PARTY_DIR}/openal-soft" CACHE PATH "OpenAL Soft root")
-set(OPENAL_LIB      "${OPENAL_ROOT}/libs/Win32/libOpenAL32.dll.a" CACHE FILEPATH "OpenAL import library")
-set(OPENAL_DLL      "${OPENAL_ROOT}/bin/Win32/soft_oal.dll" CACHE FILEPATH "OpenAL runtime DLL")
+if(MSVC)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    set(SDL2_ROOT       "${THIRD_PARTY_DIR}/SDL2" CACHE PATH "SDL2 VC prefix")
+    set(SDL2_INCLUDE    "${SDL2_ROOT}/include")
+    set(SDL2_LIB        "${SDL2_ROOT}/lib/x86/SDL2.lib")
+    set(SDL2_DLL        "${SDL2_ROOT}/lib/x86/SDL2.dll")
+    set(OPENAL_ROOT     "${THIRD_PARTY_DIR}/openal-soft" CACHE PATH "OpenAL Soft root")
+    set(OPENAL_LIB      "${OPENAL_ROOT}/libs/Win32/OpenAL32.lib" CACHE FILEPATH "OpenAL import library")
+    set(OPENAL_DLL      "${OPENAL_ROOT}/bin/Win32/soft_oal.dll" CACHE FILEPATH "OpenAL runtime DLL")
+else()
+    set(SDL2_ROOT       "${THIRD_PARTY_DIR}/SDL2/i686-w64-mingw32" CACHE PATH "SDL2 MinGW32 prefix")
+    set(SDL2_INCLUDE    "${SDL2_ROOT}/include")
+    set(SDL2_LIB        "${SDL2_ROOT}/lib/libSDL2.dll.a")
+    set(SDL2_DLL        "${SDL2_ROOT}/bin/SDL2.dll")
+    set(OPENAL_ROOT     "${THIRD_PARTY_DIR}/openal-soft" CACHE PATH "OpenAL Soft root")
+    set(OPENAL_LIB      "${OPENAL_ROOT}/libs/Win32/libOpenAL32.dll.a" CACHE FILEPATH "OpenAL import library")
+    set(OPENAL_DLL      "${OPENAL_ROOT}/bin/Win32/soft_oal.dll" CACHE FILEPATH "OpenAL runtime DLL")
+endif()
 set(PSYCROSS_ROOT   "${THIRD_PARTY_DIR}/psycross")
 
 # --- 1. PsyCross static library ---
@@ -28,8 +42,8 @@ add_library(psycross STATIC ${PSYCROSS_SRCS_C} ${PSYCROSS_SRCS_CPP})
 target_include_directories(psycross PUBLIC
     "${PSYCROSS_ROOT}/include"
     "${PSYCROSS_ROOT}/include/psx"
-    "${SDL2_ROOT}/include"
-    "${SDL2_ROOT}/include/SDL2"
+    "${SDL2_INCLUDE}"
+    "${SDL2_INCLUDE}/SDL2"
     "${OPENAL_ROOT}/include"
 )
 
@@ -39,13 +53,22 @@ target_compile_definitions(psycross PUBLIC
     SDL_MAIN_HANDLED=1
 )
 
-target_compile_options(psycross PRIVATE
-    $<$<COMPILE_LANGUAGE:C>:-std=gnu11 -Wno-incompatible-pointer-types -Wno-int-conversion -Wno-implicit-function-declaration -Wno-unused-result>
-    $<$<COMPILE_LANGUAGE:CXX>:-Wno-write-strings -Wno-narrowing -Wno-unused-result>
-)
+if(MSVC)
+    target_compile_definitions(psycross PUBLIC _CRT_SECURE_NO_WARNINGS)
+    target_compile_options(psycross PRIVATE
+        /O2 /DNDEBUG
+        -Wno-write-strings -Wno-narrowing -Wno-unused-result -Wno-microsoft-include
+        -Wno-incompatible-pointer-types -Wno-int-conversion -Wno-implicit-function-declaration
+    )
+else()
+    target_compile_options(psycross PRIVATE
+        $<$<COMPILE_LANGUAGE:C>:-std=gnu11 -Wno-incompatible-pointer-types -Wno-int-conversion -Wno-implicit-function-declaration -Wno-unused-result>
+        $<$<COMPILE_LANGUAGE:CXX>:-Wno-write-strings -Wno-narrowing -Wno-unused-result>
+    )
+endif()
 
 target_link_libraries(psycross PUBLIC
-    "${SDL2_ROOT}/lib/libSDL2.dll.a"
+    "${SDL2_LIB}"
     "${OPENAL_LIB}"
     opengl32
     winmm
@@ -224,11 +247,10 @@ target_compile_definitions(frogger PRIVATE
     FROGGER_WIN32_PORT=1
 )
 
-target_compile_options(frogger PRIVATE
-    $<$<COMPILE_LANGUAGE:C>:
-        -std=gnu11
-        -fcommon
-        -fno-strict-aliasing
+if(MSVC)
+    target_compile_definitions(frogger PRIVATE _CRT_SECURE_NO_WARNINGS)
+    target_compile_options(frogger PRIVATE
+        /O2 /DNDEBUG
         -Wno-incompatible-pointer-types
         -Wno-int-conversion
         -Wno-implicit-function-declaration
@@ -243,16 +265,42 @@ target_compile_options(frogger PRIVATE
         -Wno-char-subscripts
         -Wno-deprecated-non-prototype
         -Wno-old-style-definition
-    >
-)
-
-target_link_libraries(frogger PRIVATE psycross ws2_32 comdlg32 m)
-target_link_options(frogger PRIVATE -static-libgcc -static-libstdc++ -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic -Wl,--dynamicbase -Wl,--nxcompat -Wl,--major-subsystem-version,6 -Wl,--minor-subsystem-version,0 $<$<CONFIG:Release>:-s>)
+        -Wno-microsoft-include
+        -fno-strict-aliasing
+        -Xclang -fcommon
+    )
+    target_link_libraries(frogger PRIVATE psycross ws2_32 comdlg32 user32 shell32 advapi32)
+    target_link_options(frogger PRIVATE /DYNAMICBASE /NXCOMPAT /MANIFEST:NO /SUBSYSTEM:CONSOLE,6.0)
+else()
+    target_compile_options(frogger PRIVATE
+        $<$<COMPILE_LANGUAGE:C>:
+            -std=gnu11
+            -fcommon
+            -fno-strict-aliasing
+            -Wno-incompatible-pointer-types
+            -Wno-int-conversion
+            -Wno-implicit-function-declaration
+            -Wno-return-mismatch
+            -Wno-pointer-sign
+            -Wno-unused-variable
+            -Wno-unused-but-set-variable
+            -Wno-unused-function
+            -Wno-parentheses
+            -Wno-switch
+            -Wno-comment
+            -Wno-char-subscripts
+            -Wno-deprecated-non-prototype
+            -Wno-old-style-definition
+        >
+    )
+    target_link_libraries(frogger PRIVATE psycross ws2_32 comdlg32 m)
+    target_link_options(frogger PRIVATE -static-libgcc -static-libstdc++ -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic -Wl,--dynamicbase -Wl,--nxcompat -Wl,--major-subsystem-version,6 -Wl,--minor-subsystem-version,0 $<$<CONFIG:Release>:-s>)
+endif()
 
 # Copy runtime DLLs & RecompLauncher manifest next to frogger.exe automatically
 add_custom_command(TARGET frogger POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${SDL2_ROOT}/bin/SDL2.dll"
+        "${SDL2_DLL}"
         "$<TARGET_FILE_DIR:frogger>/SDL2.dll"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${OPENAL_DLL}"
