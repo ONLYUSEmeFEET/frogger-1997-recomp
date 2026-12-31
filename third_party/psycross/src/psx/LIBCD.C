@@ -874,6 +874,8 @@ Sector g_cdSectorData;
 int g_isCdSectorDataRead = 0;
 
 #ifndef __EMSCRIPTEN__
+#include <SDL_thread.h>
+#include <SDL_mutex.h>
 SDL_Thread* g_cdSpoolerPCThread = NULL;
 SDL_mutex* g_cdSpoolerMutex = NULL;
 
