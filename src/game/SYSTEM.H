@@ -106,6 +106,7 @@
 #include	<stdlib.h>
 #include	<string.h>
 #include	<stddef.h>
+#include	<math.h>
 #endif
 #include 	<r3000.h>
 #include 	<asm.h>
