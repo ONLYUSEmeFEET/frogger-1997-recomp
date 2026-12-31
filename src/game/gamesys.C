@@ -1743,7 +1743,10 @@ MR_BOOL GameUpdateDebug(MR_VOID)
 *%%%**************************************************************************/
 
 #ifdef FROGGER_WIN32_PORT
+#pragma push_macro("abs")
+#undef abs
 #include <math.h>
+#pragma pop_macro("abs")
 #define WIN32_INTERP_MAX_ENTS 512
 typedef struct {
 	LIVE_ENTITY* le;
