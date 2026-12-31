@@ -7,6 +7,8 @@
 
 #include <string.h>
 #include <assert.h>
+#include <SDL_mutex.h>
+#include <SDL_thread.h>
 #include <AL/al.h>
 #include <AL/alc.h>
 #include <AL/alext.h>

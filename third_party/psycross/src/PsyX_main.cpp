@@ -21,6 +21,8 @@
 
 #include <stdio.h>
 #include <SDL.h>
+#include <SDL_mutex.h>
+#include <SDL_thread.h>
 
 #include "PsyX/PsyX_render.h"
 
