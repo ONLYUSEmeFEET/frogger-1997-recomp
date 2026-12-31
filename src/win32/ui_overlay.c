@@ -152,27 +152,44 @@ static const char* s_ui_fs_src =
     "in vec4 vCol;\n"
     "out vec4 FragColor;\n"
     "uniform sampler2D uTex;\n"
+    "uniform int uFontMode;\n"
+    "uniform vec4 uOutlineCol;\n"
     "void main() {\n"
     "    vec4 t = texture(uTex, vUV);\n"
-    "    FragColor = t * vCol;\n"
+    "    if (uFontMode == 1) {\n"
+    "        float a = max(t.r, t.g);\n"
+    "        if (a <= 0.001) discard;\n"
+    "        vec3 rgb = mix(uOutlineCol.rgb, vCol.rgb, t.r);\n"
+    "        FragColor = vec4(rgb, a * vCol.a);\n"
+    "    } else {\n"
+    "        FragColor = t * vCol;\n"
+    "    }\n"
     "}\n";
 
-static int             s_ui_inited       = 0;
-static GLuint          s_ui_prog         = 0;
-static GLint           s_ui_u_transform  = -1;
-static GLint           s_ui_u_tex        = -1;
-static GLuint          s_ui_vao          = 0;
-static GLuint          s_ui_vbo          = 0;
-static GLuint          s_ui_tex_white    = 0;
-static GLuint          s_ui_tex_font     = 0;
+static int             s_ui_inited           = 0;
+static GLuint          s_ui_prog             = 0;
+static GLint           s_ui_u_transform      = -1;
+static GLint           s_ui_u_tex            = -1;
+static GLint           s_ui_u_font_mode      = -1;
+static GLint           s_ui_u_outline_col    = -1;
+static GLuint          s_ui_vao              = 0;
+static GLuint          s_ui_vbo              = 0;
+static GLuint          s_ui_tex_white        = 0;
+static GLuint          s_ui_tex_font         = 0;
+static unsigned int    s_vram_font_sig       = 0;
+static int             s_vram_font_logged    = 0;
 static GLuint          s_ui_icons[UI_ICON_COUNT] = { 0 };
-static int             s_ui_pc_icons_ok  = 0;
+static int             s_ui_pc_icons_ok      = 0;
 
-static UiVertex*       s_ui_verts        = NULL;
-static int             s_ui_vert_count   = 0;
-static GLuint          s_ui_cur_tex      = 0;
-static UiOverlayDrawFn s_ui_draw_cb      = NULL;
-static UiOverlayDrawFn s_ui_hud_cb       = NULL;
+static UiVertex*       s_ui_verts            = NULL;
+static int             s_ui_vert_count       = 0;
+static GLuint          s_ui_cur_tex          = 0;
+static int             s_ui_cur_font_mode    = 0;
+static uint32_t        s_ui_cur_outline_rgba = 0x000000FFu;
+static UiOverlayDrawFn s_ui_draw_cb          = NULL;
+static UiOverlayDrawFn s_ui_hud_cb           = NULL;
+
+extern int FroggerGame_ExtractStdFont8x8(unsigned char out_glyphs[95][8], unsigned int* out_sig);
 
 /* Toast state (wall-clock timed via SDL_GetPerformanceCounter) */
 static char            s_toast_text[256] = { 0 };
@@ -653,29 +670,74 @@ static GLuint compile_shader(GLenum type, const char* src) {
     return sh;
 }
 
-static void create_font_atlas(void) {
-    /* 16 cols x 6 rows of 8x8 glyphs = 128x48 RGBA8 texture */
-    const int aw = 128, ah = 48;
+static void build_font_atlas_from_8x8(const uint8_t glyphs[95][8]) {
+    /* 16 cols x 6 rows of 12x12 padded cells = 192x72 RGBA8 texture.
+     * R = glyph fill mask, G = 1px 8-neighbor outline mask.
+     * Each 8x8 glyph sits at (+2, +2) inside its cell leaving 1px transparent safety margin. */
+    const int cell = 12;
+    const int aw = 16 * cell; /* 192 */
+    const int ah = 6 * cell;  /* 72 */
     uint8_t* px = (uint8_t*)calloc((size_t)aw * (size_t)ah * 4u, 1);
     if (!px) return;
+
     for (int g = 0; g < 95; g++) {
-        int gx = (g % 16) * 8;
-        int gy = (g / 16) * 8;
+        int gx = (g % 16) * cell;
+        int gy = (g / 16) * cell;
+        /* 1. Write R = lit glyph pixels at (+2, +2) */
         for (int row = 0; row < 8; row++) {
-            uint8_t bits = s_font8x8[g][row];
+            uint8_t bits = glyphs[g][row];
             for (int col = 0; col < 8; col++) {
                 if (bits & (0x80u >> col)) {
-                    put_px(px, aw, ah, gx + col, gy + row, 255, 255, 255, 255);
+                    put_px(px, aw, ah, gx + 2 + col, gy + 2 + row, 255, 0, 0, 255);
+                }
+            }
+        }
+        /* 2. Write G = 8-neighbor outline mask inside [1..10, 1..10] */
+        for (int cy = 1; cy <= 10; cy++) {
+            for (int cx = 1; cx <= 10; cx++) {
+                int hit = 0;
+                for (int dy = -1; dy <= 1 && !hit; dy++) {
+                    int ry = cy + dy - 2;
+                    if (ry < 0 || ry >= 8) continue;
+                    uint8_t bits = glyphs[g][ry];
+                    for (int dx = -1; dx <= 1; dx++) {
+                        int rx = cx + dx - 2;
+                        if (rx < 0 || rx >= 8) continue;
+                        if (bits & (0x80u >> rx)) {
+                            hit = 1;
+                            break;
+                        }
+                    }
+                }
+                if (hit) {
+                    size_t off = ((size_t)(gy + cy) * (size_t)aw + (size_t)(gx + cx)) * 4u;
+                    px[off + 1] = 255;
+                    px[off + 3] = 255;
                 }
             }
         }
     }
-    s_ui_tex_font = upload_rgba_texture(px, aw, ah, 0);
-    /* Use GL_LINEAR minification so 640x480 captions never drop strokes while >=960x540 stays crisp GL_NEAREST */
-    glBindTexture(GL_TEXTURE_2D, s_ui_tex_font);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+
+    if (s_ui_tex_font) {
+        glBindTexture(GL_TEXTURE_2D, s_ui_tex_font);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, aw, ah, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    } else {
+        s_ui_tex_font = upload_rgba_texture(px, aw, ah, 0);
+        glBindTexture(GL_TEXTURE_2D, s_ui_tex_font);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    }
     free(px);
+}
+
+static void create_font_atlas(void) {
+    s_vram_font_sig = 0;
+    build_font_atlas_from_8x8(s_font8x8);
 }
 
 static int load_embedded_pc_icons(void) {
@@ -762,8 +824,10 @@ void UI_Init(void) {
     if (fs) glDeleteShader(fs);
 
     if (s_ui_prog) {
-        s_ui_u_transform = glGetUniformLocation(s_ui_prog, "uTransform");
-        s_ui_u_tex       = glGetUniformLocation(s_ui_prog, "uTex");
+        s_ui_u_transform   = glGetUniformLocation(s_ui_prog, "uTransform");
+        s_ui_u_tex         = glGetUniformLocation(s_ui_prog, "uTex");
+        s_ui_u_font_mode   = glGetUniformLocation(s_ui_prog, "uFontMode");
+        s_ui_u_outline_col = glGetUniformLocation(s_ui_prog, "uOutlineCol");
     }
 
     glGenVertexArrays(1, &s_ui_vao);
@@ -869,6 +933,16 @@ static void ui_flush(void) {
         s_ui_vert_count = 0;
         return;
     }
+    if (s_ui_u_font_mode >= 0) {
+        glUniform1i(s_ui_u_font_mode, s_ui_cur_font_mode);
+    }
+    if (s_ui_u_outline_col >= 0) {
+        float or_ = (float)((s_ui_cur_outline_rgba >> 24) & 0xFFu) / 255.0f;
+        float og_ = (float)((s_ui_cur_outline_rgba >> 16) & 0xFFu) / 255.0f;
+        float ob_ = (float)((s_ui_cur_outline_rgba >>  8) & 0xFFu) / 255.0f;
+        float oa_ = (float)((s_ui_cur_outline_rgba      ) & 0xFFu) / 255.0f;
+        glUniform4f(s_ui_u_outline_col, or_, og_, ob_, oa_);
+    }
     glBindTexture(GL_TEXTURE_2D, s_ui_cur_tex ? s_ui_cur_tex : s_ui_tex_white);
     glBindVertexArray(s_ui_vao);
     glBindBuffer(GL_ARRAY_BUFFER, s_ui_vbo);
@@ -881,12 +955,18 @@ void UI_Flush(void) {
     ui_flush();
 }
 
-static void ui_push_quad(GLuint tex, float x, float y, float w, float h,
-                         float u0, float v0, float u1, float v1, uint32_t rgba) {
+static void ui_push_quad_ex(GLuint tex, int font_mode, uint32_t outline_rgba,
+                            float x, float y, float w, float h,
+                            float u0, float v0, float u1, float v1, uint32_t rgba) {
     if (!s_ui_verts || !s_ui_prog) return;
-    if (tex != s_ui_cur_tex || s_ui_vert_count + 6 > UI_MAX_VERTS) {
+    if (tex != s_ui_cur_tex ||
+        font_mode != s_ui_cur_font_mode ||
+        outline_rgba != s_ui_cur_outline_rgba ||
+        s_ui_vert_count + 6 > UI_MAX_VERTS) {
         ui_flush();
         s_ui_cur_tex = tex;
+        s_ui_cur_font_mode = font_mode;
+        s_ui_cur_outline_rgba = outline_rgba;
     }
     float r = (float)((rgba >> 24) & 0xFFu) / 255.0f;
     float g = (float)((rgba >> 16) & 0xFFu) / 255.0f;
@@ -901,6 +981,11 @@ static void ui_push_quad(GLuint tex, float x, float y, float w, float h,
     v[4] = (UiVertex){ x + w, y + h, u1, v1, r, g, b, a };
     v[5] = (UiVertex){ x,     y + h, u0, v1, r, g, b, a };
     s_ui_vert_count += 6;
+}
+
+static void ui_push_quad(GLuint tex, float x, float y, float w, float h,
+                         float u0, float v0, float u1, float v1, uint32_t rgba) {
+    ui_push_quad_ex(tex, 0, s_ui_cur_outline_rgba, x, y, w, h, u0, v0, u1, v1, rgba);
 }
 
 void UI_DrawRect(float x, float y, float w, float h, uint32_t rgba) {
@@ -923,34 +1008,46 @@ void UI_DrawPanel(float x, float y, float w, float h, uint32_t bg_rgba, uint32_t
 
 float UI_MeasureTextWidth(float scale, const char* text) {
     if (!text) return 0.0f;
-    return (float)strlen(text) * 8.0f * scale;
+    size_t n = strlen(text);
+    if (n == 0) return 0.0f;
+    return (float)n * 9.5f * scale;
 }
 
-static void ui_draw_text_raw(float x, float y, float scale, uint32_t rgba, const char* text) {
-    if (!text || !s_ui_tex_font) return;
+void UI_DrawTextOutlined(float x, float y, float scale, uint32_t fill_rgba, uint32_t outline_rgba, const char* text) {
+    if (!text || !text[0] || !s_ui_tex_font) return;
     float cx = x;
-    float gw = 8.0f * scale;
-    float gh = 8.0f * scale;
-    const float du = 8.0f / 128.0f;
-    const float dv = 8.0f / 48.0f;
+    float adv = 9.5f * scale;
+    float cell_px = 12.0f * scale;
+    float pad = 2.0f * scale;
+    const float du = 12.0f / 192.0f;
+    const float dv = 12.0f / 72.0f;
     for (const char* p = text; *p; p++) {
         int idx = (int)(unsigned char)*p - 32;
         if (idx > 0 && idx < 95) {
             float u0 = (float)(idx % 16) * du;
             float v0 = (float)(idx / 16) * dv;
-            ui_push_quad(s_ui_tex_font, cx, y, gw, gh, u0, v0, u0 + du, v0 + dv, rgba);
+            ui_push_quad_ex(s_ui_tex_font, 1, outline_rgba,
+                            cx - pad, y - pad, cell_px, cell_px,
+                            u0, v0, u0 + du, v0 + dv, fill_rgba);
         }
-        cx += gw;
+        cx += adv;
     }
+}
+
+void UI_DrawTextCenteredOutlined(float cx, float y, float scale, uint32_t fill_rgba, uint32_t outline_rgba, const char* text) {
+    float w = UI_MeasureTextWidth(scale, text);
+    UI_DrawTextOutlined(cx - w * 0.5f, y, scale, fill_rgba, outline_rgba, text);
+}
+
+void UI_DrawTextRightOutlined(float rx, float y, float scale, uint32_t fill_rgba, uint32_t outline_rgba, const char* text) {
+    float w = UI_MeasureTextWidth(scale, text);
+    UI_DrawTextOutlined(rx - w, y, scale, fill_rgba, outline_rgba, text);
 }
 
 void UI_DrawText(float x, float y, float scale, uint32_t rgba, const char* text) {
     if (!text || !text[0]) return;
     uint32_t alpha = rgba & 0xFFu;
-    uint32_t shadow_a = (alpha * 200u) / 255u;
-    float sh = scale >= 1.5f ? 2.0f : 1.0f;
-    ui_draw_text_raw(x + sh, y + sh, scale, UI_RGBA(0, 0, 0, shadow_a), text);
-    ui_draw_text_raw(x, y, scale, rgba, text);
+    UI_DrawTextOutlined(x, y, scale, rgba, UI_RGBA(0, 0, 0, alpha), text);
 }
 
 void UI_DrawTextCentered(float cx, float y, float scale, uint32_t rgba, const char* text) {
@@ -963,6 +1060,18 @@ void UI_DrawTextRight(float rx, float y, float scale, uint32_t rgba, const char*
     UI_DrawText(rx - w, y, scale, rgba, text);
 }
 
+void UI_DrawTextSelected(float x, float y, float scale, const char* text) {
+    UI_DrawTextOutlined(x, y, scale, UI_COL_SELECT, UI_COL_BLACK, text);
+}
+
+void UI_DrawTextCenteredSelected(float cx, float y, float scale, const char* text) {
+    UI_DrawTextCenteredOutlined(cx, y, scale, UI_COL_SELECT, UI_COL_BLACK, text);
+}
+
+void UI_DrawTextRightSelected(float rx, float y, float scale, const char* text) {
+    UI_DrawTextRightOutlined(rx, y, scale, UI_COL_SELECT, UI_COL_BLACK, text);
+}
+
 void UI_DrawIcon(UiIconId id, float x, float y, float w, float h, uint32_t tint_rgba) {
     if (id < 0 || id >= UI_ICON_COUNT || !s_ui_icons[id]) return;
     ui_push_quad(s_ui_icons[id], x, y, w, h, 0.0f, 0.0f, 1.0f, 1.0f, tint_rgba);
@@ -971,43 +1080,35 @@ void UI_DrawIcon(UiIconId id, float x, float y, float w, float h, uint32_t tint_
 void UI_DrawSlider(float x, float y, float w, float h, float t, uint32_t fill_rgba, int selected) {
     if (t < 0.0f) t = 0.0f;
     if (t > 1.0f) t = 1.0f;
-    UI_DrawRect(x, y, w, h, UI_RGBA(12, 26, 40, 220));
-    UI_DrawRect(x + 2.0f, y + 2.0f, (w - 4.0f) * t, h - 4.0f, fill_rgba);
-    UI_DrawRectOutline(x, y, w, h, 1.5f, selected ? UI_RGBA(255, 228, 72, 255) : UI_RGBA(80, 145, 130, 200));
+    if (selected) {
+        UI_DrawRectOutline(x - 2.0f, y - 2.0f, w + 4.0f, h + 4.0f, 2.0f, UI_COL_WHITE);
+    }
+    UI_DrawRectOutline(x, y, w, h, 2.0f, UI_COL_BLACK);
+    if (t > 0.0f) {
+        float inner_w = (w - 4.0f) * t;
+        if (inner_w > 0.0f) {
+            UI_DrawRect(x + 2.0f, y + 2.0f, inner_w, h - 4.0f, fill_rgba);
+        }
+    }
 }
 
 void UI_DrawKeyBadge(float x, float y, float w, float h, const char* label, int selected, int capturing) {
-    uint32_t bg     = capturing ? UI_RGBA(160, 108, 12, 240)
-                    : selected  ? UI_RGBA(32, 98, 66, 245)
-                                : UI_RGBA(14, 34, 52, 210);
-    uint32_t border = capturing ? UI_RGBA(255, 232, 80, 255)
-                    : selected  ? UI_RGBA(130, 248, 140, 255)
-                                : UI_RGBA(64, 118, 110, 190);
-    uint32_t text_c = capturing ? UI_RGBA(255, 255, 210, 255)
-                    : selected  ? UI_RGBA(255, 240, 120, 255)
-                                : UI_RGBA(224, 242, 238, 255);
-    UI_DrawRect(x, y, w, h, bg);
-    UI_DrawRectOutline(x, y, w, h, selected || capturing ? 2.0f : 1.0f, border);
-    float scale = 1.35f;
-    float tw = UI_MeasureTextWidth(scale, label);
-    if (tw > w - 10.0f && tw > 0.0f) {
-        scale *= (w - 10.0f) / tw;
+    const char* txt = label ? label : "---";
+    float scale = 1.60f;
+    float tw = UI_MeasureTextWidth(scale, txt);
+    if (tw > w - 8.0f && tw > 0.0f) {
+        scale *= (w - 8.0f) / tw;
     }
-    UI_DrawTextCentered(x + w * 0.5f, y + (h - 8.0f * scale) * 0.5f, scale, text_c, label ? label : "---");
+    float ty = y + (h - 8.0f * scale) * 0.5f;
+    if (capturing || selected) {
+        UI_DrawTextCenteredOutlined(x + w * 0.5f, ty, scale, UI_COL_SELECT, UI_COL_BLACK, txt);
+    } else {
+        UI_DrawTextCenteredOutlined(x + w * 0.5f, ty, scale, UI_COL_WHITE, UI_COL_BLACK, txt);
+    }
 }
 
 void UI_DrawHintBar(const char* text) {
-    float panel_w = UI_VIRT_W - 48.0f;
-    UI_DrawPanel(24.0f, UI_VIRT_H - 38.0f, panel_w, 28.0f,
-                 UI_RGBA(6, 18, 30, 220), UI_RGBA(68, 146, 112, 200));
-    float scale = 1.25f;
-    float tw = UI_MeasureTextWidth(scale, text);
-    float max_w = panel_w - 28.0f;
-    if (tw > max_w && tw > 0.0f) {
-        scale *= max_w / tw;
-    }
-    UI_DrawTextCentered(UI_VIRT_W * 0.5f, UI_VIRT_H - 24.0f - 4.0f * scale, scale,
-                        UI_RGBA(210, 238, 224, 255), text);
+    (void)text;
 }
 
 /* ============================================================================
@@ -1074,6 +1175,20 @@ void UI_RenderFrame(void) {
         UI_Init();
     }
 
+    /* Refresh native Frogger im_newfont atlas whenever VRAM loads/reloads */
+    {
+        uint8_t vram_glyphs[95][8];
+        int res = FroggerGame_ExtractStdFont8x8(vram_glyphs, &s_vram_font_sig);
+        if (res == 1) {
+            build_font_atlas_from_8x8(vram_glyphs);
+            if (!s_vram_font_logged) {
+                s_vram_font_logged = 1;
+                printf("[UI] Loaded native Frogger im_newfont glyph atlas from VRAM.\n");
+                fflush(stdout);
+            }
+        }
+    }
+
     /* 3. Set clean UI render state on the default backbuffer */
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, win_w, win_h);
@@ -1104,8 +1219,10 @@ void UI_RenderFrame(void) {
         glUniform4f(s_ui_u_transform, ndc_sx, ndc_sy, ndc_ox, ndc_oy);
         glUniform1i(s_ui_u_tex, 0);
 
-        s_ui_vert_count = 0;
-        s_ui_cur_tex    = 0;
+        s_ui_vert_count       = 0;
+        s_ui_cur_tex          = 0;
+        s_ui_cur_font_mode    = 0;
+        s_ui_cur_outline_rgba = UI_COL_BLACK;
 
         if (s_ui_hud_cb) {
             s_ui_hud_cb();
@@ -1117,19 +1234,15 @@ void UI_RenderFrame(void) {
             s_ui_draw_cb();
         }
         if (has_toast) {
-            uint8_t a_bg = (uint8_t)(225.0 * toast_alpha);
-            uint8_t a_bd = (uint8_t)(255.0 * toast_alpha);
             uint8_t a_tx = (uint8_t)(255.0 * toast_alpha);
             float scale  = 1.55f;
+            float max_w  = UI_VIRT_W - 40.0f;
             float tw     = UI_MeasureTextWidth(scale, s_toast_text);
-            float bw     = tw + 36.0f;
-            if (bw < 240.0f) bw = 240.0f;
-            if (bw > UI_VIRT_W - 40.0f) bw = UI_VIRT_W - 40.0f;
-            float bx     = (UI_VIRT_W - bw) * 0.5f;
-            UI_DrawPanel(bx, 14.0f, bw, 32.0f,
-                         UI_RGBA(10, 28, 44, a_bg), UI_RGBA(250, 214, 62, a_bd));
-            UI_DrawTextCentered(UI_VIRT_W * 0.5f, 24.0f, scale,
-                                UI_RGBA(255, 244, 150, a_tx), s_toast_text);
+            if (tw > max_w && tw > 0.0f) scale *= max_w / tw;
+            UI_DrawTextCenteredOutlined(UI_VIRT_W * 0.5f, 20.0f, scale,
+                                        UI_RGBA(255, 255, 255, a_tx),
+                                        UI_RGBA(0, 0, 0, a_tx),
+                                        s_toast_text);
         }
         ui_flush();
     }

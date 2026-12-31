@@ -82,6 +82,12 @@ static void ensure_al_context(void) {
     }
 
     if (alcGetCurrentContext() != NULL) {
+        const char* hl = getenv("PSYX_HEADLESS");
+        const char* mu = getenv("RECOMP_MUTE_AUDIO");
+        const char* ta = getenv("FROGGER_TEST_AUDIO");
+        if (((hl && hl[0] == '1') || (mu && mu[0] == '1')) && !(ta && ta[0] == '1')) {
+            alListenerf(AL_GAIN, 0.0f);
+        }
         for (int i = 0; i < MAX_VOICES; i++) {
             alGenSources(1, &s_voices[i].source);
             s_voices[i].active = 0;

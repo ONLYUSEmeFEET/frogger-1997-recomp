@@ -414,40 +414,31 @@ int MuseumUI_Update(void) {
  * Drawing
  * ============================================================================ */
 static void draw_row_hl(float x, float y, float w, float h, int sel) {
-    if (sel) {
-        UI_DrawRect(x, y, w, h, UI_RGBA(32, 102, 74, 225));
-        UI_DrawRect(x, y, 4.0f, h, UI_RGBA(255, 226, 72, 255));
-        UI_DrawRect(x, y, w, 1.5f, UI_RGBA(255, 226, 72, 190));
-        UI_DrawRect(x, y + h - 1.5f, w, 1.5f, UI_RGBA(255, 226, 72, 190));
-    } else {
-        UI_DrawRect(x, y, w, h, UI_RGBA(12, 34, 52, 165));
-    }
+    (void)x; (void)y; (void)w; (void)h; (void)sel;
 }
 
 void MuseumUI_Draw(void) {
     if (!s_open) return;
 
     float px = 36.0f, py = 20.0f, pw = UI_VIRT_W - 72.0f, ph = 472.0f;
-    UI_DrawPanel(px, py, pw, ph, UI_RGBA(8, 22, 36, 244), UI_RGBA(246, 210, 62, 245));
-    UI_DrawTextCentered(UI_VIRT_W * 0.5f, py + 12.0f, 1.95f, UI_RGBA(255, 228, 72, 255),
-                        "BONUS & ARCHIVE MUSEUM");
+    UI_DrawTextCenteredOutlined(UI_VIRT_W * 0.5f, py + 8.0f, 2.0f, UI_COL_WHITE, UI_COL_BLACK, "MUSEUM");
 
-    /* Tab bar (3 read-only archive tabs; playable prototype maps hidden in v1.0) */
+    /* Floating Tab Bar */
     static const char* k_tab_names[MUSEUM_TAB_COUNT] = {
-        "ARCHIVE GALLERY", "3D MODEL VIEWER", "DEV TIMELINE"
+        "GALLERY", "3D MODELS", "TIMELINE"
     };
     float tab_w = (pw - 48.0f) / (float)MUSEUM_TAB_COUNT;
     float ty = py + 44.0f;
     for (int i = 0; i < MUSEUM_TAB_COUNT; i++) {
         float tx = px + 20.0f + (float)i * (tab_w + 4.0f);
         int active = (i == s_tab);
-        UI_DrawRect(tx, ty, tab_w, 26.0f,
-                    active ? UI_RGBA(38, 126, 86, 245) : UI_RGBA(14, 38, 56, 210));
-        UI_DrawRect(tx, ty + 24.0f, tab_w, 2.0f,
-                    active ? UI_RGBA(255, 228, 72, 255) : UI_RGBA(66, 134, 118, 140));
-        UI_DrawTextCentered(tx + tab_w * 0.5f, ty + 6.0f, 1.20f,
-                            active ? UI_RGBA(255, 248, 180, 255) : UI_RGBA(165, 205, 200, 225),
-                            k_tab_names[i]);
+        char tbuf[32];
+        snprintf(tbuf, sizeof(tbuf), active ? "> %s" : "%s", k_tab_names[i]);
+        if (active) {
+            UI_DrawTextCenteredSelected(tx + tab_w * 0.5f, ty + 4.0f, 1.32f, tbuf);
+        } else {
+            UI_DrawTextCenteredOutlined(tx + tab_w * 0.5f, ty + 4.0f, 1.32f, UI_COL_WHITE, UI_COL_BLACK, tbuf);
+        }
     }
 
     float cy = ty + 36.0f;
@@ -455,79 +446,60 @@ void MuseumUI_Draw(void) {
 
     if (s_tab == MUSEUM_TAB_GALLERY) {
         const GalleryEntry* g = &k_gallery[s_gal_idx];
-        float bx = px + 24.0f, by = cy + 4.0f, bw = pw - 48.0f, bh = ch - 96.0f;
-        UI_DrawRect(bx, by, bw, bh, UI_RGBA(5, 14, 24, 235));
+        float bx = px + 24.0f, by = cy + 4.0f, bw = pw - 48.0f, bh = ch - 72.0f;
         UI_Flush();
         int iw = 0, ih = 0;
         MuseumGL_DrawGallery(g->rel_path, bx + 6.0f, by + 6.0f, bw - 12.0f, bh - 12.0f, &iw, &ih);
 
-        float iy = by + bh + 8.0f;
+        float iy = by + bh + 12.0f;
         char hdr[160];
-        snprintf(hdr, sizeof(hdr), "[%d / %d]  %s  (%s)", s_gal_idx + 1, k_gallery_count, g->title, g->build_date);
-        UI_DrawText(bx, iy, 1.28f, UI_RGBA(255, 234, 96, 255), hdr);
-        char meta[192];
-        snprintf(meta, sizeof(meta), "%s  -  %dx%d PNG", g->note, iw, ih);
-        UI_DrawText(bx, iy + 22.0f, 1.08f, UI_RGBA(195, 230, 222, 240), meta);
-        UI_DrawText(bx, iy + 44.0f, 0.98f, UI_RGBA(135, 185, 180, 225),
-                    "ARCHIVE FMVS IN RESOURCES/PROTOTYPES: MILLOGO.STR (2.1MB), EARLY INTRO.STR (5.8-7.8MB),");
-        UI_DrawText(bx, iy + 62.0f, 0.98f, UI_RGBA(135, 185, 180, 225),
-                    "ALT CREDITS.STR (BUILD 40, 9.8MB), SONY PREVIEW TUNE.STR (38.1MB), FMVINTRO.MP4 (BUILD 01)");
-        UI_DrawHintBar("Q/E/TAB: SWITCH TAB   LEFT/RIGHT/UP/DOWN: BROWSE GALLERY   ESC: BACK");
+        snprintf(hdr, sizeof(hdr), "%d/%d  %s  %s", s_gal_idx + 1, k_gallery_count, g->title, g->build_date);
+        UI_DrawTextOutlined(bx, iy, 1.30f, UI_COL_WHITE, UI_COL_BLACK, hdr);
+        UI_DrawTextOutlined(bx, iy + 24.0f, 1.12f, UI_COL_WHITE, UI_COL_BLACK, g->note);
     } else if (s_tab == MUSEUM_TAB_MODELS) {
         float lx = px + 20.0f, lw = 340.0f;
         float ry = cy;
         for (int i = 0; i < k_model_count; i++) {
             int sel = (i == s_mdl_idx);
-            draw_row_hl(lx, ry, lw, 30.0f, sel);
-            UI_DrawText(lx + 12.0f, ry + 8.0f, 1.12f,
-                        sel ? UI_RGBA(255, 248, 175, 255) : UI_RGBA(195, 222, 218, 235),
-                        k_models[i].name);
+            if (sel) {
+                UI_DrawTextSelected(lx, ry + 8.0f, 1.15f, ">");
+                UI_DrawTextSelected(lx + 14.0f, ry + 8.0f, 1.15f, k_models[i].name);
+            } else {
+                UI_DrawTextOutlined(lx + 14.0f, ry + 8.0f, 1.15f, UI_COL_WHITE, UI_COL_BLACK, k_models[i].name);
+            }
             ry += 32.0f;
         }
         float vx = lx + lw + 16.0f;
         float vw = (px + pw - 20.0f) - vx;
-        float vh = ch - 76.0f;
-        UI_DrawRect(vx, cy, vw, vh, UI_RGBA(6, 16, 28, 235));
+        float vh = ch - 68.0f;
         UI_Flush();
         int nv = 0, nt = 0;
         MuseumGL_DrawModelPreview(k_models[s_mdl_idx].rel_path,
                                   vx + 4.0f, cy + 4.0f, vw - 8.0f, vh - 8.0f,
                                   s_mdl_yaw, s_mdl_pitch, s_mdl_zoom, &nv, &nt);
 
-        float iy = cy + vh + 8.0f;
-        UI_DrawText(vx, iy, 1.22f, UI_RGBA(255, 234, 96, 255), k_models[s_mdl_idx].name);
-        char stats[160];
-        snprintf(stats, sizeof(stats), "%s  |  V:%d  T:%d  %.2fX",
-                 k_models[s_mdl_idx].source, nv, nt, s_mdl_zoom);
-        UI_DrawText(vx, iy + 22.0f, 0.96f, UI_RGBA(185, 225, 218, 235), stats);
-        UI_DrawText(vx, iy + 42.0f, 0.94f, UI_RGBA(135, 215, 175, 235),
-                    s_mdl_autospin ? "AUTO-SPIN: ON (ENTER)  |  R: BUILD 01 RUINS VAB"
-                                   : "ORBIT: LEFT/RIGHT      |  R: BUILD 01 RUINS VAB");
-        UI_DrawHintBar("Q/E/TAB: TAB   UP/DOWN: MODEL   LEFT/RIGHT: ORBIT   +/-: ZOOM   R: RUINS SFX   ESC: BACK");
+        float iy = cy + vh + 10.0f;
+        UI_DrawTextOutlined(vx, iy, 1.25f, UI_COL_WHITE, UI_COL_BLACK, k_models[s_mdl_idx].name);
+        UI_DrawTextOutlined(vx, iy + 24.0f, 1.05f, UI_COL_WHITE, UI_COL_BLACK, k_models[s_mdl_idx].source);
     } else {
-        /* Tab 4: Strictly Factual Dev Timeline */
         int visible = 7;
         float ry = cy + 2.0f;
         for (int row = 0; row < visible; row++) {
             int idx = s_tl_scroll + row;
             if (idx >= k_timeline_count) break;
             const TimelineEntry* t = &k_timeline[idx];
-            UI_DrawRect(px + 20.0f, ry, pw - 40.0f, 48.0f,
-                        (row & 1) ? UI_RGBA(12, 34, 52, 200) : UI_RGBA(16, 42, 62, 215));
-            UI_DrawRect(px + 20.0f, ry, 4.0f, 48.0f, UI_RGBA(74, 214, 128, 220));
             char hdr[160];
-            snprintf(hdr, sizeof(hdr), "%s  -  %s", t->date, t->build);
-            UI_DrawText(px + 34.0f, ry + 6.0f, 1.22f, UI_RGBA(255, 234, 96, 255), hdr);
-            UI_DrawText(px + 34.0f, ry + 26.0f, 1.00f, UI_RGBA(198, 228, 222, 235), t->facts);
+            snprintf(hdr, sizeof(hdr), "%s  %s", t->date, t->build);
+            UI_DrawTextOutlined(px + 28.0f, ry + 6.0f, 1.24f, UI_COL_WHITE, UI_COL_BLACK, hdr);
+            UI_DrawTextOutlined(px + 28.0f, ry + 26.0f, 1.02f, UI_COL_WHITE, UI_COL_BLACK, t->facts);
             ry += 52.0f;
         }
         char scr[64];
-        snprintf(scr, sizeof(scr), "SHOWING %d-%d OF %d VERIFIED BUILDS",
+        snprintf(scr, sizeof(scr), "%d-%d / %d",
                  s_tl_scroll + 1,
                  (s_tl_scroll + visible < k_timeline_count) ? (s_tl_scroll + visible) : k_timeline_count,
                  k_timeline_count);
-        UI_DrawTextCentered(UI_VIRT_W * 0.5f, cy + visible * 52.0f + 8.0f, 1.02f,
-                            UI_RGBA(140, 195, 185, 225), scr);
-        UI_DrawHintBar("Q/E/TAB: SWITCH TAB   UP/DOWN: SCROLL TIMELINE   ESC: BACK");
+        UI_DrawTextCenteredOutlined(UI_VIRT_W * 0.5f, cy + visible * 52.0f + 10.0f, 1.08f,
+                                    UI_COL_WHITE, UI_COL_BLACK, scr);
     }
 }

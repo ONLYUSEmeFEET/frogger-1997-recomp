@@ -2220,13 +2220,70 @@ MR_VOID	MainOptionsUpdate(MR_VOID)
 	Cloud_polys[MRFrame_index].y3 = Options_ptr->sp_pos.y + OPTIONS_CLOUD_BORDER + 16;
 #endif
 
-	// Add darkening prims to display behind menu
+	// Add darkening prims to display behind menu (hidden while a custom Win32 lobby overlay is active)
+#ifdef FROGGER_WIN32_PORT
+	if (!FroggerNetLobbyUI_IsActive())
+		addPrim(Option_viewport_ptr->vp_work_ot + 10, &Cloud_polys[MRFrame_index]);
+#else
 	addPrim(Option_viewport_ptr->vp_work_ot + 10, &Cloud_polys[MRFrame_index]);
+#endif
 
 	//-------------------------------------------------------------------------------
 	// This is always called wherever there is a main menu
 	//-------------------------------------------------------------------------------
 #ifdef FROGGER_WIN32_PORT
+	{
+		extern MR_ANIM_ENV* High_score_view_number_anim_env_ptr[10];
+		static int s_net_bg_hidden = 0;
+		int want_hide = FroggerNetLobbyUI_IsActive() ? 1 : 0;
+		if (want_hide || s_net_bg_hidden) {
+			MR_ULONG sp_flag = MR_SPF_NO_DISPLAY;
+			MR_ULONG ob_flag = MR_OBJ_NO_DISPLAY;
+			int hi;
+			if (want_hide) {
+				if (Start_ptr)   Start_ptr->sp_core.sc_flags   |= sp_flag;
+				if (Arcade_ptr)  Arcade_ptr->sp_core.sc_flags  |= sp_flag;
+				if (Race_ptr)    Race_ptr->sp_core.sc_flags    |= sp_flag;
+				if (Options_ptr) Options_ptr->sp_core.sc_flags |= sp_flag;
+				if (Exit_ptr)    Exit_ptr->sp_core.sc_flags    |= sp_flag;
+				for (hi = 0; hi < 10; hi++) {
+					if (High_score_view_number_object_ptr[hi])
+						High_score_view_number_object_ptr[hi]->ob_flags |= ob_flag;
+					if (High_score_view_number_anim_env_ptr[hi] &&
+					    High_score_view_number_anim_env_ptr[hi]->ae_extra.ae_extra_env_flipbook &&
+					    High_score_view_number_anim_env_ptr[hi]->ae_extra.ae_extra_env_flipbook->ae_object)
+						High_score_view_number_anim_env_ptr[hi]->ae_extra.ae_extra_env_flipbook->ae_object->ob_flags |= ob_flag;
+					if (High_score_view_log_object_ptr[hi])
+						High_score_view_log_object_ptr[hi]->ob_flags |= ob_flag;
+				}
+				for (hi = 0; hi < 30; hi++) {
+					if (High_score_view_initials_object_ptr[hi])
+						High_score_view_initials_object_ptr[hi]->ob_flags |= ob_flag;
+				}
+			} else {
+				if (Start_ptr)   Start_ptr->sp_core.sc_flags   &= ~sp_flag;
+				if (Arcade_ptr)  Arcade_ptr->sp_core.sc_flags  &= ~sp_flag;
+				if (Race_ptr)    Race_ptr->sp_core.sc_flags    &= ~sp_flag;
+				if (Options_ptr) Options_ptr->sp_core.sc_flags &= ~sp_flag;
+				if (Exit_ptr)    Exit_ptr->sp_core.sc_flags    &= ~sp_flag;
+				for (hi = 0; hi < 10; hi++) {
+					if (High_score_view_number_object_ptr[hi])
+						High_score_view_number_object_ptr[hi]->ob_flags &= ~ob_flag;
+					if (High_score_view_number_anim_env_ptr[hi] &&
+					    High_score_view_number_anim_env_ptr[hi]->ae_extra.ae_extra_env_flipbook &&
+					    High_score_view_number_anim_env_ptr[hi]->ae_extra.ae_extra_env_flipbook->ae_object)
+						High_score_view_number_anim_env_ptr[hi]->ae_extra.ae_extra_env_flipbook->ae_object->ob_flags &= ~ob_flag;
+					if (High_score_view_log_object_ptr[hi])
+						High_score_view_log_object_ptr[hi]->ob_flags &= ~ob_flag;
+				}
+				for (hi = 0; hi < 30; hi++) {
+					if (High_score_view_initials_object_ptr[hi])
+						High_score_view_initials_object_ptr[hi]->ob_flags &= ~ob_flag;
+				}
+			}
+			s_net_bg_hidden = want_hide;
+		}
+	}
 	if (FroggerNetLobbyUI_IsActive())
 		{
 		NetLobbyUiAction net_act = FroggerNetLobbyUI_Update();
@@ -6010,7 +6067,21 @@ MR_VOID	OptionsUpdate(MR_VOID)
 			}
 		if (FroggerMenuUI_IsSubPageOpen())
 			{
+			int hi;
+			for (hi = 0; hi < (OPTIONS_NUM_OPTIONS - 2) * 2; hi++)
+				{
+				if (High_score_view_initials_object_ptr[hi])
+					High_score_view_initials_object_ptr[hi]->ob_flags |= MR_OBJ_NO_DISPLAY;
+				}
 			FroggerMenuUI_Update();
+			if (!FroggerMenuUI_IsSubPageOpen())
+				{
+				for (hi = 0; hi < (OPTIONS_NUM_OPTIONS - 2) * 2; hi++)
+					{
+					if (High_score_view_initials_object_ptr[hi])
+						High_score_view_initials_object_ptr[hi]->ob_flags &= ~MR_OBJ_NO_DISPLAY;
+					}
+				}
 			int launch_map = -1;
 			if (FroggerWin32_ConsumeMuseumMapLaunch(&launch_map))
 				{
@@ -6034,6 +6105,15 @@ MR_VOID	OptionsUpdate(MR_VOID)
 				Option_page_request = OPTIONS_PAGE_GAME;
 				}
 			return;
+			}
+		else
+			{
+			int hi;
+			for (hi = 0; hi < (OPTIONS_NUM_OPTIONS - 2) * 2; hi++)
+				{
+				if (High_score_view_initials_object_ptr[hi])
+					High_score_view_initials_object_ptr[hi]->ob_flags &= ~MR_OBJ_NO_DISPLAY;
+				}
 			}
 	}
 #endif

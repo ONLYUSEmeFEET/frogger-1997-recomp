@@ -92,6 +92,14 @@ void FroggerXA_SetDiscImage(const char* disc_path) {
 }
 
 void FroggerXA_Init(void) {
+    if (alcGetCurrentContext() != NULL) {
+        const char* hl = getenv("PSYX_HEADLESS");
+        const char* mu = getenv("RECOMP_MUTE_AUDIO");
+        const char* ta = getenv("FROGGER_TEST_AUDIO");
+        if (((hl && hl[0] == '1') || (mu && mu[0] == '1')) && !(ta && ta[0] == '1')) {
+            alListenerf(AL_GAIN, 0.0f);
+        }
+    }
     if (!s_bgm_source && alcGetCurrentContext() != NULL) {
         alGenSources(1, &s_bgm_source);
         alSourcei(s_bgm_source, AL_SOURCE_RELATIVE, AL_TRUE);

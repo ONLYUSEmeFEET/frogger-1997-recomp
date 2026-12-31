@@ -2160,115 +2160,92 @@ void FroggerArcade_DrawOverlay(void) {
     arcade_load_highscores();
 
     if (s_bonus_popup_timer > 0 && s_state != ARCADE_STATE_TITLE_PROMPT) {
-        UI_DrawPanel(300.0f, 52.0f, 360.0f, 34.0f, UI_RGBA(12, 34, 18, 220), UI_RGBA(255, 225, 80, 230));
-        UI_DrawTextCentered(480.0f, 61.0f, 1.6f, UI_RGBA(255, 240, 110, 255), s_bonus_popup_text);
+        UI_DrawTextCenteredOutlined(480.0f, 60.0f, 1.65f, UI_COL_WHITE, UI_COL_BLACK, s_bonus_popup_text);
     }
 
     if (s_state == ARCADE_STATE_STAGE_INTRO) {
         char msg[48];
         int is_p2 = (s_num_players == 2 && s_active_player == 1);
-        uint32_t border_col = is_p2 ? UI_RGBA(70, 210, 255, 245) : UI_RGBA(95, 235, 115, 245);
-        uint32_t title_col  = is_p2 ? UI_RGBA(110, 230, 255, 255) : UI_RGBA(115, 255, 125, 255);
         if (s_num_players == 2)
-            snprintf(msg, sizeof(msg), "%s READY - STAGE %d", is_p2 ? "2 UP" : "1 UP", s_players[s_active_player].stage);
+            snprintf(msg, sizeof(msg), "%s  STAGE %d", is_p2 ? "2 UP" : "1 UP", s_players[s_active_player].stage);
         else
-            snprintf(msg, sizeof(msg), "1 UP - STAGE %d READY!", s_players[0].stage);
-        UI_DrawPanel(255.0f, 224.0f, 450.0f, 74.0f, UI_RGBA(8, 22, 14, 225), border_col);
-        UI_DrawTextCentered(480.0f, 244.0f, 2.0f, title_col, msg);
-        UI_DrawTextCentered(480.0f, 274.0f, 1.15f, UI_RGBA(190, 235, 200, 230), "RESCUE ALL 5 BABY FROGS!");
+            snprintf(msg, sizeof(msg), "STAGE %d", s_players[0].stage);
+        UI_DrawTextCenteredOutlined(480.0f, 248.0f, 2.25f, UI_COL_WHITE, UI_COL_BLACK, msg);
     } else if (s_state == ARCADE_STATE_GAME_OVER) {
-        UI_DrawPanel(285.0f, 220.0f, 390.0f, 84.0f, UI_RGBA(28, 8, 8, 235), UI_RGBA(245, 95, 85, 245));
-        UI_DrawTextCentered(480.0f, 242.0f, 2.5f, UI_RGBA(255, 120, 100, 255), "GAME OVER");
+        UI_DrawTextCenteredOutlined(480.0f, 236.0f, 2.65f, UI_COL_WHITE, UI_COL_BLACK, "GAME OVER");
         char sub[48];
-        snprintf(sub, sizeof(sub), "FINAL SCORE: %d", s_players[s_active_player].score);
-        UI_DrawTextCentered(480.0f, 276.0f, 1.35f, UI_RGBA(255, 235, 190, 245), sub);
+        snprintf(sub, sizeof(sub), "%06d", s_players[s_active_player].score);
+        UI_DrawTextCenteredOutlined(480.0f, 276.0f, 1.55f, UI_COL_WHITE, UI_COL_BLACK, sub);
     } else if (s_state == ARCADE_STATE_TITLE_PROMPT) {
         static const char* items[4] = {
-            "1 PLAYER ARCADE",
-            "2 PLAYERS (ALTERNATING)",
+            "1 PLAYER",
+            "2 PLAYERS",
             "HIGH SCORES",
-            "BACK TO MAIN MENU"
+            "BACK"
         };
-        UI_DrawPanel(235.0f, 82.0f, 490.0f, 360.0f, UI_RGBA(8, 22, 16, 228), UI_RGBA(95, 225, 130, 240));
-        UI_DrawTextCentered(480.0f, 106.0f, 2.5f, UI_RGBA(120, 255, 135, 255), "FROGGER ARCADE");
-        UI_DrawTextCentered(480.0f, 146.0f, 1.25f, UI_RGBA(225, 245, 185, 235), "1981 CLASSIC RULESET IN 3D");
+        UI_DrawTextCenteredOutlined(480.0f, 114.0f, 2.65f, UI_COL_WHITE, UI_COL_BLACK, "FROGGER ARCADE");
 
         char hi[48];
-        snprintf(hi, sizeof(hi), "HI-SCORE: %06d (%s)", s_highscores[0].score, s_highscores[0].initials);
-        UI_DrawTextCentered(480.0f, 178.0f, 1.35f, UI_RGBA(255, 225, 90, 255), hi);
+        snprintf(hi, sizeof(hi), "HI-SCORE  %06d  %s", s_highscores[0].score, s_highscores[0].initials);
+        UI_DrawTextCenteredOutlined(480.0f, 168.0f, 1.42f, UI_COL_WHITE, UI_COL_BLACK, hi);
 
         for (int i = 0; i < 4; i++) {
             float y = 224.0f + (float)i * 46.0f;
             int sel = (s_title_sel == i);
-            UI_DrawPanel(310.0f, y, 340.0f, 38.0f,
-                         sel ? UI_RGBA(32, 92, 48, 240) : UI_RGBA(14, 34, 24, 210),
-                         sel ? UI_RGBA(255, 235, 95, 255) : UI_RGBA(70, 145, 95, 175));
-            UI_DrawTextCentered(480.0f, y + 11.0f, 1.45f,
-                                sel ? UI_RGBA(255, 250, 140, 255) : UI_RGBA(210, 235, 215, 230),
-                                items[i]);
+            char buf[32];
+            snprintf(buf, sizeof(buf), sel ? "> %s" : "%s", items[i]);
+            if (sel) {
+                UI_DrawTextCenteredSelected(480.0f, y + 10.0f, 1.62f, buf);
+            } else {
+                UI_DrawTextCenteredOutlined(480.0f, y + 10.0f, 1.62f, UI_COL_WHITE, UI_COL_BLACK, buf);
+            }
         }
-        UI_DrawHintBar("4-WAY HOP: ARROWS/WASD/D-PAD   |   CONFIRM: ENTER/A   |   BACK: ESC");
     } else if (s_state == ARCADE_STATE_HISCORE_ENTRY) {
-        UI_DrawPanel(240.0f, 110.0f, 480.0f, 300.0f, UI_RGBA(8, 22, 16, 238), UI_RGBA(255, 225, 90, 245));
-        UI_DrawTextCentered(480.0f, 134.0f, 2.2f, UI_RGBA(255, 235, 100, 255), "NEW HIGH SCORE!");
+        UI_DrawTextCenteredOutlined(480.0f, 134.0f, 2.30f, UI_COL_WHITE, UI_COL_BLACK, "NEW HIGH SCORE");
 
         char sc[64];
-        snprintf(sc, sizeof(sc), "PLAYER %d   SCORE %06d   STAGE %d",
+        snprintf(sc, sizeof(sc), "P%d  %06d  STAGE %d",
                  s_entry_player_idx + 1, s_entry_score, s_entry_stage);
-        UI_DrawTextCentered(480.0f, 178.0f, 1.35f, UI_RGBA(200, 245, 210, 245), sc);
-        UI_DrawTextCentered(480.0f, 212.0f, 1.30f, UI_RGBA(225, 235, 225, 220), "ENTER YOUR INITIALS:");
+        UI_DrawTextCenteredOutlined(480.0f, 182.0f, 1.45f, UI_COL_WHITE, UI_COL_BLACK, sc);
+        UI_DrawTextCenteredOutlined(480.0f, 218.0f, 1.35f, UI_COL_WHITE, UI_COL_BLACK, "INITIALS");
 
         for (int c = 0; c < 3; c++) {
             float bx = 372.0f + (float)c * 78.0f;
             int active = (s_entry_cursor == c);
             char letter[2] = { s_entry_chars[c], '\0' };
-            UI_DrawPanel(bx, 248.0f, 60.0f, 66.0f,
-                         active ? UI_RGBA(35, 95, 50, 245) : UI_RGBA(16, 36, 26, 220),
-                         active ? UI_RGBA(255, 235, 95, 255) : UI_RGBA(85, 155, 105, 190));
-            UI_DrawTextCentered(bx + 30.0f, 264.0f, 2.6f,
-                                active ? UI_RGBA(255, 245, 120, 255) : UI_RGBA(225, 240, 225, 235),
-                                letter);
+            if (active) {
+                UI_DrawTextCenteredSelected(bx + 30.0f, 264.0f, 2.85f, letter);
+            } else {
+                UI_DrawTextCenteredOutlined(bx + 30.0f, 264.0f, 2.85f, UI_COL_WHITE, UI_COL_BLACK, letter);
+            }
         }
-        UI_DrawTextCentered(480.0f, 348.0f, 1.25f, UI_RGBA(185, 230, 195, 230), "TYPE A-Z OR UP/DOWN   |   ENTER TO SAVE");
     } else if (s_state == ARCADE_STATE_HISCORE_VIEW) {
-        UI_DrawPanel(220.0f, 44.0f, 520.0f, 452.0f, UI_RGBA(8, 22, 16, 236), UI_RGBA(95, 225, 130, 240));
-        UI_DrawTextCentered(480.0f, 62.0f, 2.15f, UI_RGBA(255, 235, 100, 255), "ARCADE HIGH SCORES");
+        UI_DrawTextCenteredOutlined(480.0f, 58.0f, 2.25f, UI_COL_WHITE, UI_COL_BLACK, "HIGH SCORES");
 
-        UI_DrawText(260.0f, 106.0f, 1.2f, UI_RGBA(140, 215, 160, 220), "RANK");
-        UI_DrawText(340.0f, 106.0f, 1.2f, UI_RGBA(140, 215, 160, 220), "NAME");
-        UI_DrawText(455.0f, 106.0f, 1.2f, UI_RGBA(140, 215, 160, 220), "STAGE");
-        UI_DrawTextRight(695.0f, 106.0f, 1.2f, UI_RGBA(140, 215, 160, 220), "SCORE");
+        UI_DrawTextOutlined(260.0f, 106.0f, 1.25f, UI_COL_WHITE, UI_COL_BLACK, "RANK");
+        UI_DrawTextOutlined(340.0f, 106.0f, 1.25f, UI_COL_WHITE, UI_COL_BLACK, "NAME");
+        UI_DrawTextOutlined(455.0f, 106.0f, 1.25f, UI_COL_WHITE, UI_COL_BLACK, "STAGE");
+        UI_DrawTextRightOutlined(695.0f, 106.0f, 1.25f, UI_COL_WHITE, UI_COL_BLACK, "SCORE");
 
         for (int i = 0; i < ARCADE_MAX_HIGHSCORES; i++) {
             float y = 132.0f + (float)i * 29.0f;
-            uint32_t col = (i == 0) ? UI_RGBA(255, 235, 100, 255)
-                         : (i < 3)  ? UI_RGBA(170, 255, 185, 245)
-                                    : UI_RGBA(215, 230, 220, 225);
             char rank_s[8], st_s[12], sc_s[16];
-            snprintf(rank_s, sizeof(rank_s), "%2d.", i + 1);
+            snprintf(rank_s, sizeof(rank_s), "%2d", i + 1);
             snprintf(st_s,   sizeof(st_s),   "%2d", s_highscores[i].stage);
             snprintf(sc_s,   sizeof(sc_s),   "%06d", s_highscores[i].score);
-            UI_DrawText(265.0f, y, 1.25f, col, rank_s);
-            UI_DrawText(345.0f, y, 1.25f, col, s_highscores[i].initials);
-            UI_DrawText(470.0f, y, 1.25f, col, st_s);
-            UI_DrawTextRight(695.0f, y, 1.25f, col, sc_s);
+            UI_DrawTextOutlined(265.0f, y, 1.30f, UI_COL_WHITE, UI_COL_BLACK, rank_s);
+            UI_DrawTextOutlined(345.0f, y, 1.30f, UI_COL_WHITE, UI_COL_BLACK, s_highscores[i].initials);
+            UI_DrawTextOutlined(470.0f, y, 1.30f, UI_COL_WHITE, UI_COL_BLACK, st_s);
+            UI_DrawTextRightOutlined(695.0f, y, 1.30f, UI_COL_WHITE, UI_COL_BLACK, sc_s);
         }
 
-        if (s_hiscore_return_to == 0) {
-            UI_DrawTextCentered(480.0f, 452.0f, 1.3f, UI_RGBA(255, 240, 120, 245), "PRESS ENTER / ESC / CLICK TO RETURN");
-        } else {
+        if (s_hiscore_return_to != 0) {
             int p0 = (s_hiscore_menu_sel == 0);
-            UI_DrawPanel(250.0f, 444.0f, 210.0f, 38.0f,
-                         p0 ? UI_RGBA(32, 92, 48, 245) : UI_RGBA(14, 34, 24, 215),
-                         p0 ? UI_RGBA(255, 235, 95, 255) : UI_RGBA(70, 145, 95, 175));
-            UI_DrawTextCentered(355.0f, 455.0f, 1.35f,
-                                p0 ? UI_RGBA(255, 250, 140, 255) : UI_RGBA(210, 235, 215, 230), "PLAY AGAIN");
+            if (p0) UI_DrawTextCenteredSelected(355.0f, 452.0f, 1.48f, "> PLAY AGAIN");
+            else    UI_DrawTextCenteredOutlined(355.0f, 452.0f, 1.48f, UI_COL_WHITE, UI_COL_BLACK, "PLAY AGAIN");
 
-            UI_DrawPanel(500.0f, 444.0f, 210.0f, 38.0f,
-                         !p0 ? UI_RGBA(32, 92, 48, 245) : UI_RGBA(14, 34, 24, 215),
-                         !p0 ? UI_RGBA(255, 235, 95, 255) : UI_RGBA(70, 145, 95, 175));
-            UI_DrawTextCentered(605.0f, 455.0f, 1.35f,
-                                !p0 ? UI_RGBA(255, 250, 140, 255) : UI_RGBA(210, 235, 215, 230), "MAIN MENU");
+            if (!p0) UI_DrawTextCenteredSelected(605.0f, 452.0f, 1.48f, "> MAIN MENU");
+            else     UI_DrawTextCenteredOutlined(605.0f, 452.0f, 1.48f, UI_COL_WHITE, UI_COL_BLACK, "MAIN MENU");
         }
     }
 }

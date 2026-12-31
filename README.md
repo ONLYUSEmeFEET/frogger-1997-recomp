@@ -28,14 +28,18 @@ A native Windows 10 and 11 PC port of Millennium Interactive's 1997 *Frogger*. I
 
 ## What's New Over the Original Game
 
-- **Widescreen and High-FPS Smoothness:** Play in true 16:9 widescreen or classic 4:3 at 1080p, 1440p, or 4K. Motion interpolates smoothly up to 60, 120, or 144 FPS while keeping the original 1997 gameplay speed identical.
-- **Optional Visual Upgrades:** Stick to crisp 1997 textures or turn on bilinear filtering, anti-aliasing, water shimmer, dynamic lights, bloom, and soft shadows in Video Options. You can also zoom the camera out and toggle a fixed Retro Center Camera for classic stages.
-- **Modern Menus and Full Mouse Support:** Hover, click, drag sliders, and spin 3D models with your mouse across every menu. Press `Esc` or `Enter` mid-level for instant pause, restart, and live options. One-click presets let you jump between Authentic 1997 PS1, Modern HD, and Restored Definitive settings.
-- **4-Player Splitscreen and Network Race:** Play 2-4 player splitscreen with keyboard and up to 4 gamepads. Host or join TCP/IP races over LAN or the Internet, or click **Launch 2nd Screen** to run a second full-screen window on another monitor.
-- **3D Frog Customizer:** Choose from 30 built-in playable models, including Classic Frogger, baby frogs, animals, and all 7 Stage 1 Retro vehicles. Recolor skin, back stripes, and feet soles separately with 8 saved color slots. Export models to `.obj` or load custom packs from `mods/frogs/`.
-- **1981 Arcade Mode in 3D:** Launch **ARCADE** from the Main Menu for a 1:1 remake of the 1981 *Frogger* arcade ruleset using the PS1 3D models and Retro soundtrack. Supports 1-player and 2-player alternating play with a persistent Top-10 high score table.
-- **PS1 and PC Disc Support:** Streams original music and cutscenes directly from your PlayStation 1 or 1997 Windows PC retail disc image. Pair both discs to switch between PS1 and PC visual styles in-game.
-- **Saves, Languages, and Restored Content:** Progress auto-saves safely after every level and unlock. Gameplay Options lets you pick starting lives (3, 5, or 7), difficulty, and 5 languages. Press `F9` to toggle **Restored Mode**, which unlocks single-player conversions of multiplayer arenas, a Caves lighting fix, and unused completion music.
+- True 16:9 widescreen or classic 4:3 at 1080p, 1440p, or 4K.
+- Smooth 60, 120, or 144 FPS motion at the original 1997 game speed.
+- Optional bilinear filtering, anti-aliasing, water shimmer, lighting, bloom, and soft shadows.
+- Adjustable camera zoom and a fixed Retro Center Camera for classic stages.
+- Sub-menus with mouse support, live pause, and presets for PS1, HD, and Restored modes.
+- 2-4 player splitscreen with keyboard and up to 4 gamepads.
+- TCP/IP races over LAN or Internet, plus a second window for another monitor.
+- 3D Frog Customizer with 30 models, separate RGB zones, 8 saved slots, `.obj` export, and `mods/frogs/`.
+- 1981 Arcade Mode in 3D for 1-2 alternating players with a saved Top-10 score table.
+- Music and cutscene streaming from your PS1 or 1997 PC disc, with live style switching.
+- Auto-saving, starting lives (3, 5, or 7), difficulty, and 5 languages.
+- Press `F9` for Restored Mode with single-player multiplayer maps, Caves lighting, and unused music.
 
 ## How to Play
 

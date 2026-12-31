@@ -369,3 +369,143 @@ MR_FONT_INFO debug_font =
 			1,										// Abr 1 (Additive)
 			NULL,									// Flags (Transparency on)
 			};
+
+/* Extract Frogger's native 8x8 std_font (im_newfont) glyphs from PS1 VRAM.
+ * Returns:
+ *   1 = extracted new atlas into out_glyphs (and updated *out_sig)
+ *   2 = unchanged (VRAM signature matches *out_sig)
+ *   0 = not yet loaded or invalid
+ */
+int FroggerGame_ExtractStdFont8x8(unsigned char out_glyphs[95][8], unsigned int* out_sig)
+{
+	MR_TEXTURE* tex = &im_newfont;
+	unsigned int sig;
+	int tp_mode, tp_x, tp_y, u0, v0, tw, th, rw;
+	int i, g, row, col;
+	int upper_ok = 0;
+	static MR_USHORT vbuf[256 * 64];
+	static MR_USHORT pal[256];
+	MR_RECT vr, cr;
+
+	if (!out_glyphs || !tex)
+		return 0;
+	if (tex->te_w < 64 || tex->te_h < 16)
+		return 0;
+
+	sig = ((unsigned int)tex->te_tpage_id << 16) ^
+	      ((unsigned int)tex->te_clut_id  <<  4) ^
+	      ((unsigned int)tex->te_u0       <<  8) ^
+	      ((unsigned int)tex->te_v0            ) ^
+	      ((unsigned int)tex->te_w        << 24) ^
+	      ((unsigned int)tex->te_h             );
+	if (sig == 0)
+		return 0;
+	if (out_sig && *out_sig == sig)
+		return 2;
+
+	tp_mode = (tex->te_tpage_id >> 7) & 3;
+	tp_x    = (tex->te_tpage_id & 0xF) * 64;
+	tp_y    = ((tex->te_tpage_id >> 4) & 1) * 256;
+	u0      = (int)tex->te_u0;
+	v0      = (int)tex->te_v0;
+	tw      = (int)tex->te_w;
+	th      = (int)tex->te_h;
+	if (tw > 256) tw = 256;
+	if (th > 64)  th = 64;
+
+	if (tp_mode == 0) {
+		/* 4bpp CLUT: 4 pixels per halfword */
+		rw = ((u0 & 3) + tw + 3) >> 2;
+		vr.x = (MR_SHORT)(tp_x + (u0 >> 2));
+	} else if (tp_mode == 1) {
+		/* 8bpp CLUT: 2 pixels per halfword */
+		rw = ((u0 & 1) + tw + 1) >> 1;
+		vr.x = (MR_SHORT)(tp_x + (u0 >> 1));
+	} else {
+		/* 15bpp direct: 1 pixel per halfword */
+		rw = tw;
+		vr.x = (MR_SHORT)(tp_x + u0);
+	}
+	vr.y = (MR_SHORT)(tp_y + v0);
+	vr.w = (MR_SHORT)rw;
+	vr.h = (MR_SHORT)th;
+
+	if (rw <= 0 || rw > 256 || th <= 0 || th > 64)
+		return 0;
+
+	memset(vbuf, 0, sizeof(vbuf));
+	memset(pal, 0, sizeof(pal));
+
+	DrawSync(0);
+	StoreImage(&vr, (MR_ULONG*)vbuf);
+	if (tp_mode == 0 || tp_mode == 1) {
+		cr.x = (MR_SHORT)MR_GET_TEXTURE_CLUT_X(tex);
+		cr.y = (MR_SHORT)MR_GET_TEXTURE_CLUT_Y(tex);
+		cr.w = (tp_mode == 0) ? 16 : 256;
+		cr.h = 1;
+		StoreImage(&cr, (MR_ULONG*)pal);
+	}
+	DrawSync(0);
+
+	memset(out_glyphs, 0, 95 * 8);
+
+	for (g = 1; g < 95; g++) {
+		int gx = (int)std_font_chars[g].fchar_x;
+		int gy = (int)std_font_chars[g].fchar_y;
+		int gw = (int)std_font_chars[g].fchar_w;
+		int lit = 0;
+		int pass;
+
+		if (gw <= 0 || gw > 8) gw = 8;
+
+		/* Pass 0: bright foreground pixels; Pass 1 fallback if a glyph is dark-tinted */
+		for (pass = 0; pass < 2 && lit == 0; pass++) {
+			for (row = 0; row < 8; row++) {
+				int sy = gy + row;
+				unsigned char bits = 0;
+				if (sy < 0 || sy >= th) continue;
+				for (col = 0; col < gw; col++) {
+					int sx = gx + col;
+					MR_USHORT c = 0;
+					int px, r5, g5, b5;
+					if (sx < 0 || sx >= tw) continue;
+					if (tp_mode == 0) {
+						px = (u0 & 3) + sx;
+						i = (vbuf[sy * rw + (px >> 2)] >> ((px & 3) * 4)) & 0xF;
+						c = (i == 0) ? 0 : pal[i];
+					} else if (tp_mode == 1) {
+						px = (u0 & 1) + sx;
+						i = (vbuf[sy * rw + (px >> 1)] >> ((px & 1) * 8)) & 0xFF;
+						c = (i == 0) ? 0 : pal[i];
+					} else {
+						c = vbuf[sy * rw + sx];
+					}
+					if (c == 0) continue;
+					r5 = c & 31;
+					g5 = (c >> 5) & 31;
+					b5 = (c >> 10) & 31;
+					if (pass == 0) {
+						if (r5 + g5 + b5 >= 12) {
+							bits |= (unsigned char)(0x80u >> col);
+							lit++;
+						}
+					} else {
+						bits |= (unsigned char)(0x80u >> col);
+						lit++;
+					}
+				}
+				out_glyphs[g][row] = bits;
+			}
+		}
+
+		if (g >= 33 && g <= 58 && lit > 0)
+			upper_ok++;
+	}
+
+	if (upper_ok < 26)
+		return 0;
+
+	if (out_sig)
+		*out_sig = sig;
+	return 1;
+}

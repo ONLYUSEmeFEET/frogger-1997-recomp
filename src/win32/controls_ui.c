@@ -31,6 +31,7 @@ enum {
 };
 
 static int      s_active          = 0;
+static int      s_ctrl_page       = 0; /* 0 = Main, 1 = Rebind 1/2 (acts 0..5), 2 = Rebind 2/2 (acts 6..11) */
 static int      s_player          = 0; /* 0..3 */
 static int      s_row             = 0; /* 0..CTRL_ROW_COUNT-1 */
 static int      s_col             = 0; /* 0 = Keyboard, 1 = Gamepad */
@@ -116,6 +117,7 @@ static void read_nav_raw(int out[NAV_COUNT]) {
 
 void FroggerControlsUI_Open(void) {
     s_active      = 1;
+    s_ctrl_page   = 0;
     s_player      = 0;
     s_row         = 0;
     s_col         = 0;
@@ -210,7 +212,7 @@ int FroggerControlsUI_Update(void) {
         s_nav_prev[i] = raw[i];
     }
 
-    /* Mouse cursor support on Controls page (1UP-4UP tabs, Device/Preset, 12 Actions, Reset/Back) */
+    /* Mouse cursor support synced to s_ctrl_page (0=Main, 1=Rebind 1/2, 2=Rebind 2/2) */
     {
         extern void FroggerWin32_PlayMenuHopSfx(void);
         if (UI_MouseRightClicked()) {
@@ -232,77 +234,103 @@ int FroggerControlsUI_Update(void) {
                     }
                 }
             }
-            /* Row 0 = Device (y=75..99), Row 1 = Preset (y=103..127) */
-            if (UI_MouseHit(328.0f, 75.0f, 600.0f, 24.0f)) {
-                if (UI_MouseMoved() || lclick) s_row = CTRL_ROW_DEVICE;
-                if (lclick) { UI_MouseConsumeClick(); trig[UI_MouseX() < 628.0f ? NAV_LEFT : NAV_RIGHT] = 1; lclick = 0; }
-            } else if (UI_MouseHit(328.0f, 103.0f, 600.0f, 24.0f)) {
-                if (UI_MouseMoved() || lclick) s_row = CTRL_ROW_PRESET;
-                if (lclick) { UI_MouseConsumeClick(); trig[UI_MouseX() < 628.0f ? NAV_LEFT : NAV_RIGHT] = 1; lclick = 0; }
-            }
-            /* Rows 2..13 = all 12 remappable actions (y=154 + a*22, Keyboard x=542..718, Gamepad x=736..912) */
-            for (int a = 0; a < FROGGER_ACT_COUNT; a++) {
-                float ry = 154.0f + (float)a * 22.0f;
-                if (UI_MouseHit(328.0f, ry - 1.0f, 600.0f, 21.0f)) {
-                    if (UI_MouseMoved() || lclick) {
-                        s_row = CTRL_ROW_ACT_FIRST + a;
-                        if (UI_MouseX() >= 730.0f) s_col = 1;
-                        else if (UI_MouseX() >= 536.0f) s_col = 0;
+            if (s_ctrl_page == 0) {
+                float ry0 = 118.0f, rh = 56.0f;
+                for (int i = 0; i < 6; i++) {
+                    if (UI_MouseHit(340.0f, ry0 + (float)i * rh, 580.0f, rh - 6.0f)) {
+                        if (UI_MouseMoved() || lclick) s_row = i;
+                        if (lclick) {
+                            UI_MouseConsumeClick();
+                            if (i <= 1) trig[UI_MouseX() < 640.0f ? NAV_LEFT : NAV_RIGHT] = 1;
+                            else trig[NAV_CONFIRM] = 1;
+                        }
+                        break;
                     }
-                    if (lclick) { UI_MouseConsumeClick(); trig[NAV_CONFIRM] = 1; lclick = 0; }
-                    break;
                 }
-            }
-            /* Footer rows 14..16 (CTRL_ROW_RESET_ONE..CTRL_ROW_BACK: y=425 + f*22) */
-            for (int f = 0; f < 3; f++) {
-                float fy = 425.0f + (float)f * 22.0f;
-                if (UI_MouseHit(328.0f, fy, 600.0f, 20.0f)) {
-                    if (UI_MouseMoved() || lclick) s_row = CTRL_ROW_RESET_ONE + f;
-                    if (lclick) { UI_MouseConsumeClick(); trig[NAV_CONFIRM] = 1; lclick = 0; }
-                    break;
+            } else {
+                float ry0 = 132.0f, rh = 44.0f;
+                for (int k = 0; k < 6; k++) {
+                    if (UI_MouseHit(300.0f, ry0 + (float)k * rh, 630.0f, rh - 4.0f)) {
+                        if (UI_MouseMoved() || lclick) {
+                            s_row = k;
+                            if (UI_MouseX() >= 736.0f) s_col = 1;
+                            else if (UI_MouseX() >= 530.0f) s_col = 0;
+                        }
+                        if (lclick) { UI_MouseConsumeClick(); trig[NAV_CONFIRM] = 1; }
+                        break;
+                    }
+                }
+                for (int k = 6; k < 8; k++) {
+                    float fy = ry0 + (float)k * rh + 6.0f;
+                    if (UI_MouseHit(300.0f, fy, 630.0f, 38.0f)) {
+                        if (UI_MouseMoved() || lclick) s_row = k;
+                        if (lclick) { UI_MouseConsumeClick(); trig[NAV_CONFIRM] = 1; }
+                        break;
+                    }
                 }
             }
         }
     }
 
-    if (trig[NAV_BACK]) return 1;
+    if (trig[NAV_BACK]) {
+        if (s_ctrl_page != 0) {
+            s_ctrl_page = 0;
+            s_row = 2;
+            return 0;
+        }
+        return 1;
+    }
 
     if (trig[NAV_TAB_PREV]) s_player = (s_player + 3) % 4;
     if (trig[NAV_TAB_NEXT]) s_player = (s_player + 1) % 4;
 
-    if (trig[NAV_UP])   s_row = (s_row + CTRL_ROW_COUNT - 1) % CTRL_ROW_COUNT;
-    if (trig[NAV_DOWN]) s_row = (s_row + 1) % CTRL_ROW_COUNT;
+    int rc = (s_ctrl_page == 0) ? 6 : 8;
+    if (trig[NAV_UP])   s_row = (s_row + rc - 1) % rc;
+    if (trig[NAV_DOWN]) s_row = (s_row + 1) % rc;
 
-    if (s_row == CTRL_ROW_DEVICE) {
-        if (trig[NAV_LEFT])  cycle_device_mode(s_player, -1);
-        if (trig[NAV_RIGHT] || trig[NAV_CONFIRM]) cycle_device_mode(s_player, +1);
-    } else if (s_row == CTRL_ROW_PRESET) {
-        if (trig[NAV_LEFT])  cycle_ps1_preset(s_player, -1);
-        if (trig[NAV_RIGHT] || trig[NAV_CONFIRM]) cycle_ps1_preset(s_player, +1);
-    } else if (s_row >= CTRL_ROW_ACT_FIRST && s_row <= CTRL_ROW_ACT_LAST) {
-        if (trig[NAV_LEFT] || trig[NAV_RIGHT]) s_col = !s_col;
-        if (trig[NAV_CONFIRM]) {
-            int action = s_row - CTRL_ROW_ACT_FIRST;
-            if (s_col == 1 && FroggerInput_GetGamepadCount() == 0) {
-                UI_ShowToast("CONNECT A GAMEPAD TO REBIND PAD BUTTONS", 2.0);
-            } else {
-                FroggerInput_BeginCapture(s_player, s_col, action);
+    if (s_ctrl_page == 0) {
+        if (s_row == 0) {
+            if (trig[NAV_LEFT])  cycle_device_mode(s_player, -1);
+            if (trig[NAV_RIGHT] || trig[NAV_CONFIRM]) cycle_device_mode(s_player, +1);
+        } else if (s_row == 1) {
+            if (trig[NAV_LEFT])  cycle_ps1_preset(s_player, -1);
+            if (trig[NAV_RIGHT] || trig[NAV_CONFIRM]) cycle_ps1_preset(s_player, +1);
+        } else if (s_row == 2 && trig[NAV_CONFIRM]) {
+            s_ctrl_page = 1;
+            s_row = 0;
+            s_col = 0;
+        } else if (s_row == 3 && trig[NAV_CONFIRM]) {
+            FroggerInput_SetPlayerDefaults(&g_frogger_cfg.controls[s_player], s_player);
+            FroggerWin32_SaveConfig();
+            UI_ShowToast("PLAYER RESET", 1.6);
+        } else if (s_row == 4 && trig[NAV_CONFIRM]) {
+            for (int p = 0; p < 4; p++) {
+                FroggerInput_SetPlayerDefaults(&g_frogger_cfg.controls[p], p);
             }
+            FroggerWin32_SaveConfig();
+            UI_ShowToast("ALL PLAYERS RESET", 1.6);
+        } else if (s_row == 5 && trig[NAV_CONFIRM]) {
+            return 1;
         }
-    } else if (s_row == CTRL_ROW_RESET_ONE && trig[NAV_CONFIRM]) {
-        FroggerInput_SetPlayerDefaults(&g_frogger_cfg.controls[s_player], s_player);
-        FroggerWin32_SaveConfig();
-        char msg[64];
-        snprintf(msg, sizeof(msg), "RESET %dUP TO DEFAULTS", s_player + 1);
-        UI_ShowToast(msg, 1.8);
-    } else if (s_row == CTRL_ROW_RESET_ALL && trig[NAV_CONFIRM]) {
-        for (int p = 0; p < 4; p++) {
-            FroggerInput_SetPlayerDefaults(&g_frogger_cfg.controls[p], p);
+    } else {
+        int base_act = (s_ctrl_page == 1) ? 0 : 6;
+        if (s_row >= 0 && s_row < 6) {
+            if (trig[NAV_LEFT] || trig[NAV_RIGHT]) s_col = !s_col;
+            if (trig[NAV_CONFIRM]) {
+                int action = base_act + s_row;
+                if (s_col == 1 && FroggerInput_GetGamepadCount() == 0) {
+                    UI_ShowToast("NO GAMEPAD", 1.8);
+                } else {
+                    FroggerInput_BeginCapture(s_player, s_col, action);
+                }
+            }
+        } else if (s_row == 6 && trig[NAV_CONFIRM]) {
+            s_ctrl_page = (s_ctrl_page == 1) ? 2 : 1;
+            s_row = 0;
+        } else if (s_row == 7 && trig[NAV_CONFIRM]) {
+            s_ctrl_page = 0;
+            s_row = 2;
         }
-        FroggerWin32_SaveConfig();
-        UI_ShowToast("RESET ALL PLAYERS TO DEFAULTS", 1.8);
-    } else if (s_row == CTRL_ROW_BACK && trig[NAV_CONFIRM]) {
-        return 1;
     }
 
     return 0;
@@ -337,168 +365,113 @@ static void controls_ui_draw(void) {
         elapsed = (double)(SDL_GetPerformanceCounter() - s_open_tick) / (double)s_perf_freq;
     }
 
-    /* Top Header Bar + 1UP..4UP Player Tabs */
-    UI_DrawPanel(24.0f, 12.0f, UI_VIRT_W - 48.0f, 48.0f,
-                 UI_RGBA(8, 24, 38, 224), UI_RGBA(246, 210, 62, 235));
-    UI_DrawText(40.0f, 27.0f, 2.15f, UI_RGBA(255, 228, 72, 255), "CONTROL CONFIGURATION");
+    /* Top Header + 1UP..4UP Player Tabs */
+    const char* title = (s_ctrl_page == 0) ? "CONTROLS"
+                      : (s_ctrl_page == 1) ? "REBIND 1/2"
+                                           : "REBIND 2/2";
+    UI_DrawTextOutlined(40.0f, 22.0f, 2.25f, UI_COL_WHITE, UI_COL_BLACK, title);
 
-    /* 4 Player Tabs with authentic 1997 1UP..4UP sprites */
     for (int p = 0; p < 4; p++) {
         float tx = 532.0f + (float)p * 98.0f;
         float ty = 18.0f;
         int sel = (p == s_player);
-        UI_DrawRect(tx, ty, 90.0f, 36.0f,
-                    sel ? UI_RGBA(34, 114, 72, 245) : UI_RGBA(12, 34, 52, 200));
-        UI_DrawRectOutline(tx, ty, 90.0f, 36.0f, sel ? 2.0f : 1.0f,
-                           sel ? UI_RGBA(255, 234, 92, 255) : UI_RGBA(64, 120, 112, 180));
-        /* Authentic 32x16 / 34x16 1UP-4UP badge scaled 1.6x */
         float bw = (p == 3) ? 54.0f : 51.0f;
         float bh = 26.0f;
-        uint32_t tint = sel ? UI_RGBA(255, 255, 255, 255) : UI_RGBA(185, 205, 200, 215);
+        uint32_t tint = sel ? UI_RGBA(255, 255, 255, 255) : UI_RGBA(175, 175, 175, 195);
+        if (sel) {
+            UI_DrawTextSelected(tx - 4.0f, ty + 8.0f, 1.65f, ">");
+            UI_DrawRect(tx + (90.0f - bw) * 0.5f, ty + 33.0f, bw, 4.0f, UI_COL_BLACK);
+            UI_DrawRect(tx + (90.0f - bw) * 0.5f + 1.0f, ty + 34.0f, bw - 2.0f, 2.0f, UI_COL_SELECT);
+        }
         UI_DrawIcon((UiIconId)(UI_ICON_1UP + p), tx + (90.0f - bw) * 0.5f, ty + 5.0f, bw, bh, tint);
     }
 
-    /* Left Showcase Panel: Authentic 1997 PC 3D Device Art + Live Controller Status */
-    UI_DrawPanel(24.0f, 68.0f, 286.0f, 426.0f,
-                 UI_RGBA(8, 22, 36, 214), UI_RGBA(78, 170, 122, 215));
-
-    /* Selected Player Badge above 3D icon */
-    UI_DrawIcon((UiIconId)(UI_ICON_1UP + s_player), 124.0f, 80.0f, 84.0f, 40.0f, UI_RGBA(255, 255, 255, 255));
-
-    /* Subtle pond-glow pedestal behind the 3D-rendered PC controller/keyboard/X sprite */
-    UI_DrawPanel(42.0f, 128.0f, 250.0f, 168.0f,
-                 UI_RGBA(6, 36, 48, 205), UI_RGBA(88, 186, 134, 190));
-
-    float bob_y = (float)(sin(elapsed * 2.4) * 5.0);
-    UiIconId dev_icon = resolve_player_device_icon(s_player);
-    UI_DrawIcon(dev_icon, 55.0f, 141.0f + bob_y, 224.0f, 142.0f, UI_RGBA(255, 255, 255, 255));
-
-    /* Active Device Label */
     const FroggerPlayerInputCfg* pcfg = &g_frogger_cfg.controls[s_player];
-    UI_DrawTextCentered(167.0f, 306.0f, 1.35f, UI_RGBA(150, 240, 175, 255),
-                        FroggerInput_GetDeviceModeName(s_player, pcfg->device_mode));
-
     static const char* const k_preset_names[4] = {
-        "PS1 PRESET 1: CLASSIC",
-        "PS1 PRESET 2: SHOULDER",
-        "PS1 PRESET 3: CIRCLE JUMP",
-        "PS1 PRESET 4: CROSS TONGUE"
+        "CLASSIC", "SHOULDER", "CIRCLE JUMP", "CROSS TONGUE"
     };
-    UI_DrawTextCentered(167.0f, 326.0f, 1.15f, UI_RGBA(224, 232, 180, 245),
-                        k_preset_names[pcfg->ps1_preset & 3]);
 
-    /* Connected Gamepads List */
-    UI_DrawRect(38.0f, 348.0f, 258.0f, 2.0f, UI_RGBA(64, 132, 114, 170));
-    UI_DrawText(42.0f, 358.0f, 1.25f, UI_RGBA(255, 224, 86, 255), "CONNECTED GAMEPADS:");
+    /* Left Showcase: Floating 1997 PC 3D Device Art */
+    UI_DrawIcon((UiIconId)(UI_ICON_1UP + s_player), 116.0f, 88.0f, 84.0f, 40.0f, UI_RGBA(255, 255, 255, 255));
+    float bob_y = (float)(sin(elapsed * 2.4) * 5.0);
+    UI_DrawIcon(resolve_player_device_icon(s_player), 48.0f, 150.0f + bob_y, 220.0f, 140.0f, UI_RGBA(255, 255, 255, 255));
 
     int pad_count = FroggerInput_GetGamepadCount();
-    if (pad_count == 0) {
-        UI_DrawText(42.0f, 382.0f, 1.15f, UI_RGBA(170, 198, 204, 220), "NONE DETECTED");
-        UI_DrawText(42.0f, 400.0f, 1.05f, UI_RGBA(140, 176, 184, 200), "PLUG IN XBOX / PS / USB");
-        UI_DrawText(42.0f, 415.0f, 1.05f, UI_RGBA(140, 176, 184, 200), "CONTROLLER AT ANY TIME");
-    } else {
-        for (int i = 0; i < 4; i++) {
-            char line[40];
-            if (FroggerInput_IsGamepadConnected(i)) {
-                snprintf(line, sizeof(line), "PAD %d: %.22s", i + 1, FroggerInput_GetGamepadName(i));
-                UI_DrawText(42.0f, 380.0f + (float)i * 18.0f, 1.10f, UI_RGBA(150, 244, 170, 255), line);
+    char pad_line[32];
+    snprintf(pad_line, sizeof(pad_line), pad_count > 0 ? "PADS %d" : "NO PADS", pad_count);
+    UI_DrawTextCenteredOutlined(158.0f, 322.0f, 1.55f, pad_count > 0 ? UI_COL_WHITE : UI_COL_DIM, UI_COL_BLACK, pad_line);
+
+    if (s_ctrl_page == 0) {
+        /* Main Controls: 6 BIG rows on right */
+        float lx = 368.0f, rx = 912.0f, ry = 122.0f, rh = 56.0f, sc = 1.88f;
+        const char* dev = FroggerInput_GetDeviceModeName(s_player, pcfg->device_mode);
+        const char* short_dev = strstr(dev, "AUTO") ? "AUTO" : (strstr(dev, "KEY") ? "KEYBOARD" : dev);
+        const char* labels[6] = { "DEVICE", "PRESET", "REBIND KEYS", "RESET PLAYER", "RESET ALL", "BACK" };
+        const char* vals[6]   = { short_dev, k_preset_names[pcfg->ps1_preset & 3], "OPEN", "", "", "" };
+
+        for (int i = 0; i < 6; i++) {
+            int sel = (s_row == i);
+            float y = ry + (float)i * rh;
+            if (i >= 2) {
+                char buf[48];
+                snprintf(buf, sizeof(buf), sel ? "> %s" : "%s", labels[i]);
+                if (sel) UI_DrawTextCenteredSelected((lx + rx) * 0.5f, y, sc, buf);
+                else     UI_DrawTextCenteredOutlined((lx + rx) * 0.5f, y, sc, UI_COL_WHITE, UI_COL_BLACK, buf);
             } else {
-                snprintf(line, sizeof(line), "PAD %d: ---", i + 1);
-                UI_DrawText(42.0f, 380.0f + (float)i * 18.0f, 1.10f, UI_RGBA(110, 140, 152, 190), line);
+                if (sel) {
+                    UI_DrawTextSelected(lx - 26.0f, y, sc, ">");
+                    UI_DrawTextSelected(lx, y, sc, labels[i]);
+                    UI_DrawTextRightSelected(rx, y, sc, vals[i]);
+                } else {
+                    UI_DrawTextOutlined(lx, y, sc, UI_COL_WHITE, UI_COL_BLACK, labels[i]);
+                    UI_DrawTextRightOutlined(rx, y, sc, UI_COL_WHITE, UI_COL_BLACK, vals[i]);
+                }
             }
         }
+        return;
     }
 
-    UI_DrawTextCentered(167.0f, 466.0f, 1.05f, UI_RGBA(144, 210, 188, 225),
-                        UI_ArePCIconsLoaded() ? "1997 PC OPT_VRAM.VLO ART" : "BUILT-IN VECTOR ICON SET");
-
-    /* Right Panel: Device, Preset, 12 Action Bindings, Reset & Back */
-    UI_DrawPanel(320.0f, 68.0f, 616.0f, 426.0f,
-                 UI_RGBA(8, 22, 36, 220), UI_RGBA(78, 170, 122, 215));
-
+    /* Rebind Page 1/2 or 2/2: 6 big rows + Next/Prev + Back */
     int cap_p = -1, cap_pad = 0, cap_act = -1;
     int is_cap = FroggerInput_GetCaptureInfo(&cap_p, &cap_pad, &cap_act);
+    int base_act = (s_ctrl_page == 1) ? 0 : 6;
 
-    /* Row 0: DEVICE */
-    {
-        int sel = (s_row == CTRL_ROW_DEVICE);
-        if (sel) UI_DrawRect(328.0f, 75.0f, 600.0f, 24.0f, UI_RGBA(26, 86, 62, 225));
-        UI_DrawText(340.0f, 81.0f, 1.45f, sel ? UI_RGBA(255, 240, 100, 255) : UI_RGBA(210, 236, 226, 255), "DEVICE");
-        char val[48];
-        snprintf(val, sizeof(val), "<  %s  >", FroggerInput_GetDeviceModeName(s_player, pcfg->device_mode));
-        UI_DrawTextCentered(724.0f, 81.0f, 1.40f, sel ? UI_RGBA(140, 255, 165, 255) : UI_RGBA(230, 244, 240, 255), val);
-    }
+    UI_DrawTextOutlined(316.0f, 92.0f, 1.50f, UI_COL_WHITE, UI_COL_BLACK, "ACTION");
+    UI_DrawTextCenteredOutlined(628.0f, 92.0f, 1.50f, UI_COL_WHITE, UI_COL_BLACK, "KEYS");
+    UI_DrawTextCenteredOutlined(830.0f, 92.0f, 1.50f, UI_COL_WHITE, UI_COL_BLACK, "PAD");
 
-    /* Row 1: PS1 PAD PRESET */
-    {
-        int sel = (s_row == CTRL_ROW_PRESET);
-        if (sel) UI_DrawRect(328.0f, 103.0f, 600.0f, 24.0f, UI_RGBA(26, 86, 62, 225));
-        UI_DrawText(340.0f, 109.0f, 1.45f, sel ? UI_RGBA(255, 240, 100, 255) : UI_RGBA(210, 236, 226, 255), "PS1 PAD PRESET");
-        char val[48];
-        snprintf(val, sizeof(val), "<  %s  >", k_preset_names[pcfg->ps1_preset & 3]);
-        UI_DrawTextCentered(724.0f, 109.0f, 1.30f, sel ? UI_RGBA(140, 255, 165, 255) : UI_RGBA(230, 244, 240, 255), val);
-    }
-
-    /* Column Headers */
-    UI_DrawRect(332.0f, 132.0f, 592.0f, 1.5f, UI_RGBA(70, 138, 118, 175));
-    UI_DrawText(340.0f, 138.0f, 1.20f, UI_RGBA(255, 220, 82, 245), "ACTION");
-    UI_DrawTextCentered(630.0f, 138.0f, 1.20f, UI_RGBA(255, 220, 82, 245), "KEYBOARD");
-    UI_DrawTextCentered(824.0f, 138.0f, 1.20f, UI_RGBA(255, 220, 82, 245), "GAMEPAD");
-
-    /* 12 Remappable Action Rows */
-    for (int a = 0; a < FROGGER_ACT_COUNT; a++) {
-        int r_idx = CTRL_ROW_ACT_FIRST + a;
-        float ry = 154.0f + (float)a * 22.0f;
-        int row_sel = (s_row == r_idx);
+    float ry0 = 134.0f, rh = 44.0f, sc = 1.55f;
+    for (int k = 0; k < 6; k++) {
+        int a = base_act + k;
+        float y = ry0 + (float)k * rh;
+        int row_sel = (s_row == k);
         if (row_sel) {
-            UI_DrawRect(328.0f, ry - 1.0f, 600.0f, 21.0f, UI_RGBA(22, 68, 54, 195));
-        } else if (a & 1) {
-            UI_DrawRect(328.0f, ry - 1.0f, 600.0f, 21.0f, UI_RGBA(12, 30, 46, 110));
+            UI_DrawTextSelected(294.0f, y + 6.0f, sc, ">");
+            UI_DrawTextSelected(316.0f, y + 6.0f, sc, FroggerInput_GetActionName(a));
+        } else {
+            UI_DrawTextOutlined(316.0f, y + 6.0f, sc, UI_COL_WHITE, UI_COL_BLACK, FroggerInput_GetActionName(a));
         }
-
-        UI_DrawText(340.0f, ry + 4.0f, 1.30f,
-                    row_sel ? UI_RGBA(255, 242, 116, 255) : UI_RGBA(214, 236, 232, 245),
-                    FroggerInput_GetActionName(a));
 
         int kb_cap  = (is_cap && cap_p == s_player && !cap_pad && cap_act == a);
         int pad_cap = (is_cap && cap_p == s_player &&  cap_pad && cap_act == a);
         char kb_str[32], pad_str[32];
-        if (kb_cap)  snprintf(kb_str,  sizeof(kb_str),  "PRESS KEY...");
+        if (kb_cap)  snprintf(kb_str,  sizeof(kb_str),  "PRESS");
         else         FroggerInput_FormatKeyName(pcfg->kb_keys[a], kb_str, sizeof(kb_str));
-        if (pad_cap) snprintf(pad_str, sizeof(pad_str), "PRESS BTN...");
+        if (pad_cap) snprintf(pad_str, sizeof(pad_str), "PRESS");
         else         FroggerInput_FormatPadBindName(pcfg->pad_binds[a], pad_str, sizeof(pad_str));
 
-        UI_DrawKeyBadge(542.0f, ry, 176.0f, 19.0f, kb_str,  row_sel && s_col == 0, kb_cap);
-        UI_DrawKeyBadge(736.0f, ry, 176.0f, 19.0f, pad_str, row_sel && s_col == 1, pad_cap);
+        UI_DrawKeyBadge(536.0f, y, 184.0f, 34.0f, kb_str,  row_sel && s_col == 0, kb_cap);
+        UI_DrawKeyBadge(738.0f, y, 184.0f, 34.0f, pad_str, row_sel && s_col == 1, pad_cap);
     }
 
-    /* Footer Utility Rows */
-    UI_DrawRect(332.0f, 420.0f, 592.0f, 1.5f, UI_RGBA(70, 138, 118, 175));
-    const char* footer_labels[3] = {
-        "RESET THIS PLAYER TO DEFAULTS",
-        "RESET ALL PLAYERS TO DEFAULTS",
-        "BACK TO OPTIONS"
-    };
-    for (int f = 0; f < 3; f++) {
-        int r_idx = CTRL_ROW_RESET_ONE + f;
-        float fy = 425.0f + (float)f * 22.0f;
+    const char* next_lbl = (s_ctrl_page == 1) ? "NEXT PAGE" : "PREV PAGE";
+    for (int f = 0; f < 2; f++) {
+        int r_idx = 6 + f;
+        float fy = ry0 + (float)r_idx * rh + 10.0f;
         int sel = (s_row == r_idx);
-        if (sel) {
-            UI_DrawRect(328.0f, fy, 600.0f, 20.0f,
-                        f == 2 ? UI_RGBA(36, 108, 68, 235) : UI_RGBA(102, 58, 24, 225));
-            UI_DrawRectOutline(328.0f, fy, 600.0f, 20.0f, 1.5f, UI_RGBA(255, 232, 92, 255));
-        }
-        UI_DrawTextCentered(628.0f, fy + 5.0f, 1.30f,
-                            sel ? UI_RGBA(255, 248, 140, 255) : UI_RGBA(216, 236, 228, 245),
-                            footer_labels[f]);
-    }
-
-    /* Bottom Hint Bar */
-    if (is_cap) {
-        UI_DrawHintBar(cap_pad
-            ? "PRESS ANY GAMEPAD BUTTON OR TRIGGER TO BIND   |   ESC: CANCEL"
-            : "PRESS ANY KEYBOARD KEY TO BIND (F1-F12 RESERVED)   |   ESC: CANCEL");
-    } else {
-        UI_DrawHintBar("UP/DOWN: ROW  |  LEFT/RIGHT: COL/VALUE  |  ENTER/A: REBIND  |  TAB/LB/RB: PLAYER  |  ESC/B: BACK");
+        char buf[32];
+        snprintf(buf, sizeof(buf), sel ? "> %s" : "%s", f == 0 ? next_lbl : "BACK");
+        if (sel) UI_DrawTextCenteredSelected(628.0f, fy, 1.75f, buf);
+        else     UI_DrawTextCenteredOutlined(628.0f, fy, 1.75f, UI_COL_WHITE, UI_COL_BLACK, buf);
     }
 }
