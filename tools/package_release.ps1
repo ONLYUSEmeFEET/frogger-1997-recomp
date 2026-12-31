@@ -1,7 +1,7 @@
 # Packages a clean, legally compliant Windows x86 release zip for GitHub Releases & RecompLauncher.
 # Contains ZERO copyrighted game/prototype assets and ZERO user frogger.ini configs.
 param(
-    [string]$Version = "v1.3.3",
+    [string]$Version = "v1.3.4",
     [switch]$ScanVT
 )
 
