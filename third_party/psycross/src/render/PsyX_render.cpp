@@ -56,15 +56,17 @@ extern "C" void     GfxFX_BeginScene(int win_w, int win_h);
 extern "C" unsigned GfxFX_GetActiveDrawFBO(void);
 extern "C" void     GfxFX_EndSceneAndComposite(void);
 
+extern "C" {
 int g_PreviousBlendMode = BM_NONE;
 int g_PreviousDepthMode = 0;
 int g_PreviousStencilMode = 0;
 int g_PreviousScissorState = 0;
 int g_PreviousOffscreenState = 0;
+ShaderID g_PreviousShader = -1;
+TextureID g_lastBoundTexture = -1;
+}
 RECT16 g_PreviousFramebuffer = { 0,0,0,0 };
 RECT16 g_PreviousOffscreen = { 0,0,0,0 };
-
-ShaderID g_PreviousShader = -1;
 
 TextureID g_vramTexturesDouble[2];
 TextureID g_vramTexture;
@@ -75,7 +77,6 @@ TextureID g_fbTexture = -1;
 TextureID g_offscreenRTTexture = -1;
 
 TextureID g_whiteTexture = -1;
-TextureID g_lastBoundTexture = -1;
 static TexFormat g_lastBoundTexFormat = (TexFormat)-1;
 
 int g_windowWidth = 0;
