@@ -13,7 +13,10 @@
 #include "misc.h"
 #include "gamesys.h"
 #ifdef FROGGER_WIN32_PORT
+#pragma push_macro("abs")
+#undef abs
 #include <math.h>
+#pragma pop_macro("abs")
 #endif
 
 
