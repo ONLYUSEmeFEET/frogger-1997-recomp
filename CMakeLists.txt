@@ -271,7 +271,7 @@ if(MSVC)
         -Xclang -fcommon
     )
     target_link_libraries(frogger PRIVATE psycross ws2_32 comdlg32 user32 shell32 advapi32)
-    target_link_options(frogger PRIVATE /DYNAMICBASE /NXCOMPAT /MANIFEST:NO /SUBSYSTEM:CONSOLE,6.0)
+    target_link_options(frogger PRIVATE /DYNAMICBASE /NXCOMPAT /SAFESEH:NO /MANIFEST:NO /SUBSYSTEM:CONSOLE,6.0)
 else()
     target_compile_options(frogger PRIVATE
         $<$<COMPILE_LANGUAGE:C>:
