@@ -266,6 +266,7 @@ if(MSVC)
         -Wno-deprecated-non-prototype
         -Wno-old-style-definition
         -Wno-microsoft-include
+        -Wno-nonportable-include-path
         -fno-strict-aliasing
         -Xclang -fcommon
     )

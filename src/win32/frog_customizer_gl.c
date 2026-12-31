@@ -13,12 +13,17 @@
 #include "PsyX/common/glad.h"
 #include <SDL.h>
 #include <ctype.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
 #include <dirent.h>
+#include <sys/stat.h>
+#endif
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 
 extern const char* FroggerWin32_GetModsDir(void);
 
@@ -67,6 +72,63 @@ void FrogCustomGL_RescanMods(void) {
     char frogs_dir[512];
     snprintf(frogs_dir, sizeof(frogs_dir), "%s/frogs", mods_root);
 
+#ifdef _WIN32
+    char search_root[560];
+    snprintf(search_root, sizeof(search_root), "%s/*", frogs_dir);
+    WIN32_FIND_DATAA ffd;
+    HANDLE hFind = FindFirstFileA(search_root, &ffd);
+    if (hFind == INVALID_HANDLE_VALUE) return;
+
+    do {
+        if (!(ffd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+        if (!is_valid_pack_dirname(ffd.cFileName)) continue;
+
+        char pack_dir[512];
+        snprintf(pack_dir, sizeof(pack_dir), "%s/%s", frogs_dir, ffd.cFileName);
+
+        FrogModPackInfo info;
+        memset(&info, 0, sizeof(info));
+        strncpy(info.name, ffd.cFileName, sizeof(info.name) - 1);
+        info.name[sizeof(info.name) - 1] = '\0';
+
+        char pack_search[560];
+        snprintf(pack_search, sizeof(pack_search), "%s/*", pack_dir);
+        WIN32_FIND_DATAA pfd;
+        HANDLE hPack = FindFirstFileA(pack_search, &pfd);
+        if (hPack == INVALID_HANDLE_VALUE) continue;
+
+        do {
+            if (pfd.cFileName[0] == '.') continue;
+            if (pfd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+
+            char fpath[512];
+            snprintf(fpath, sizeof(fpath), "%s/%s", pack_dir, pfd.cFileName);
+
+            if (ends_with_ci(pfd.cFileName, ".obj")) {
+                if (!info.has_obj || strcmp(pfd.cFileName, "model.obj") == 0) {
+                    info.has_obj = 1;
+                    strncpy(info.obj_path, fpath, sizeof(info.obj_path) - 1);
+                }
+            } else if (ends_with_ci(pfd.cFileName, ".mof") || ends_with_ci(pfd.cFileName, ".xmr")) {
+                if (!info.has_mof || strcmp(pfd.cFileName, "model.mof") == 0 || strcmp(pfd.cFileName, "model.xmr") == 0) {
+                    info.has_mof = 1;
+                    strncpy(info.mof_path, fpath, sizeof(info.mof_path) - 1);
+                }
+            } else if (ends_with_ci(pfd.cFileName, ".png")) {
+                if (!info.has_png || strcmp(pfd.cFileName, "skin.png") == 0) {
+                    info.has_png = 1;
+                    strncpy(info.png_path, fpath, sizeof(info.png_path) - 1);
+                }
+            }
+        } while (FindNextFileA(hPack, &pfd) != 0);
+        FindClose(hPack);
+
+        if (info.has_obj || info.has_mof || info.has_png) {
+            s_mod_packs[s_mod_count++] = info;
+        }
+    } while (FindNextFileA(hFind, &ffd) != 0 && s_mod_count < FROG_CUSTOM_MAX_MODS);
+    FindClose(hFind);
+#else
     DIR* d = opendir(frogs_dir);
     if (!d) return;
 
@@ -118,6 +180,7 @@ void FrogCustomGL_RescanMods(void) {
         }
     }
     closedir(d);
+#endif
 
     if (s_mod_count > 1) {
         qsort(s_mod_packs, (size_t)s_mod_count, sizeof(FrogModPackInfo), cmp_mod_pack);

@@ -4,6 +4,9 @@
 101 ICON "frogger.ico"
 
 /* Standard asInvoker UAC & Windows 10/11 compatibility manifest */
+#ifndef RT_MANIFEST
+#define RT_MANIFEST 24
+#endif
 1 RT_MANIFEST "frogger.manifest"
 
 VS_VERSION_INFO VERSIONINFO

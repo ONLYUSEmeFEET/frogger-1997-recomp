@@ -73,7 +73,11 @@ extern	MR_BOOL				Cheat_infinite_lives_toggle;
 //	Prototypes
 //-----------------------------------------------------------------------------
 
+#ifdef FROGGER_WIN32_PORT
+extern 	MR_VOID				frogger_main(MR_VOID);
+#else
 extern 	MR_VOID				main(MR_VOID);
+#endif
 extern	MR_VOID				TestModel(MR_VOID);
 
 #ifdef PSX
